@@ -14,12 +14,17 @@ import { ArchiveRoom } from './darkroom/archive';
 import { Laboratory } from './darkroom/laboratory';
 
 /**
- * 暗室の工程フロー（仕様書 3 / 本人の手描きスケッチ）。
+ * 暗室の工程フロー（仕様書 3 / 本人の手描きスケッチ）と工程ページ。
  *
- * メイン画面はタブ切り替えではなく、1本の縦の流れである。
+ * トップページはタブ切り替えではなく、1本の縦の流れである。
  * 工程ノードが線で結ばれて上流から下流へ並び、物質（フィルム）は
  * 現在の工程に存在し、工程が完了すると下流へ移動する。
+ * 各工程のシートをタップすると、その工程専用のページへ移動する。
+ * 作業UIは工程ページ側にあり、トップページは流れと物質の状態を示す入口。
  * Laboratory だけは流れの外の独立した入口として置く。
+ *
+ * ルーティングはハッシュベース（#/stage/<id>）とする。GitHub Pages の
+ * サブパス配信でもサーバー設定なしに動作させるためである。
  */
 interface StageDef {
   id: string;
@@ -28,18 +33,20 @@ interface StageDef {
   component: ComponentType;
   /** 実装後に手作業になるまでの間、物質が自動で通過するプレースホルダ工程 */
   transit?: boolean;
+  /** プレースホルダ工程の実装予定フェーズ（実装済み工程では undefined） */
+  placeholderPhase?: string;
 }
 
 const STAGES: StageDef[] = [
-  { id: 'film-library', label: 'Film Library', role: 'フィルム・感光材料の保管', component: FilmLibrary },
+  { id: 'film-library', label: 'Film Library', role: 'フィルム・感光材料の保管', component: FilmLibrary, placeholderPhase: 'Phase 3' },
   { id: 'exposure', label: 'Exposure Bench', role: '画像から仮想フィルムへの露光', component: ExposureBench },
-  { id: 'loading', label: 'Loading Room', role: 'フィルムの現像タンクへの装填', component: LoadingRoom, transit: true },
+  { id: 'loading', label: 'Loading Room', role: 'フィルムの現像タンクへの装填', component: LoadingRoom, transit: true, placeholderPhase: 'Phase 3' },
   { id: 'wet-bench', label: 'Wet Bench', role: 'フィルム現像（反応拡散モデル）', component: WetBench },
-  { id: 'drying-rack', label: 'Drying Rack', role: '水洗・乾燥', component: DryingRack, transit: true },
+  { id: 'drying-rack', label: 'Drying Rack', role: '水洗・乾燥', component: DryingRack, transit: true, placeholderPhase: 'Phase 3' },
   { id: 'light-table', label: 'Light Table', role: 'ネガの観察（透過光）', component: LightTable },
-  { id: 'enlarger', label: 'Enlarger', role: '印画紙への焼き付け', component: EnlargerRoom },
-  { id: 'print-bath', label: 'Print Bath', role: '印画紙の現像', component: PrintBath },
-  { id: 'archive', label: 'Archive', role: 'ネガ・プリント・現像記録の保管', component: ArchiveRoom },
+  { id: 'enlarger', label: 'Enlarger', role: '印画紙への焼き付け', component: EnlargerRoom, placeholderPhase: 'Phase 4' },
+  { id: 'print-bath', label: 'Print Bath', role: '印画紙の現像', component: PrintBath, placeholderPhase: 'Phase 4' },
+  { id: 'archive', label: 'Archive', role: 'ネガ・プリント・現像記録の保管', component: ArchiveRoom, placeholderPhase: 'Phase 3' },
 ];
 
 /** ノードの状態: 物質との関係で決まる */
@@ -82,6 +89,28 @@ const STATUS_LABEL: Record<StageStatus, string> = {
   done: '完了',
 };
 
+/** 未到達の工程ページで、物質が届くために必要なことを示す案内 */
+function waitingGuidance(id: string): string {
+  switch (id) {
+    case 'loading':
+      return '物質はまだこの工程に到達していません。Exposure Bench で露光して潜像を形成すると、フィルムはここを通過して Wet Bench へ進みます。';
+    case 'wet-bench':
+      return '物質はまだこの工程に到達していません。先に Exposure Bench で画像を読み込み、露光して潜像を形成してください。';
+    case 'drying-rack':
+      return '物質はまだこの工程に到達していません。Wet Bench で現像を終了しネガを確定すると、ネガはここを通過して Light Table へ進みます。';
+    case 'light-table':
+      return '物質はまだこの工程に到達していません。Wet Bench で現像し、「現像終了」でネガを確定すると、ここで観察できるようになります。';
+    case 'enlarger':
+      return '物質はまだこの工程に到達していません。ネガが確定すると、印画紙への焼き付けの対象になります。';
+    case 'print-bath':
+      return '物質はまだこの工程に到達していません。Enlarger で印画紙へ焼き付けると、その印画紙がここへ進みます。';
+    case 'archive':
+      return 'まだ保管された物質はありません。現像の分岐や再露光の際に、確定したネガがここへ自動で保管されます。';
+    default:
+      return '物質はまだこの工程に到達していません。';
+  }
+}
+
 function meanOf(data: Float32Array): number {
   let sum = 0;
   for (let i = 0; i < data.length; i++) sum += data[i];
@@ -119,7 +148,8 @@ function stageSummary(id: string, s: DarkroomSession): ReactNode {
           <span className="numeric">
             {meanOf(s.latent.developableFraction.data).toFixed(3)}
           </span>
-          。開くと再露光できます（新しい潜像に置き換わり、下流の状態は破棄されます）。
+          。工程ページを開くと再露光できます（確定済みのネガは破棄されず、
+          Archive に自動で保管されます）。
         </>
       ) : null;
     case 'loading':
@@ -209,25 +239,23 @@ interface FlowNodeProps {
   status: StageStatus;
   isLast: boolean;
   nodeRef: (el: HTMLElement | null) => void;
-  children: ReactNode;
   summary: ReactNode;
   sheet: SheetVariant;
 }
 
+/**
+ * トップページの工程ノード。シートを含む見出し全体が工程ページへの入口で、
+ * ノード自体は流れと物質の状態（状態チップ・完了時の要約）だけを示す。
+ */
 function FlowNode({
   stage,
   step,
   status,
   isLast,
   nodeRef,
-  children,
   summary,
   sheet,
 }: FlowNodeProps) {
-  const [override, setOverride] = useState<boolean | null>(null);
-  // 完了した工程だけが畳まれる。未到達の工程は、プレースホルダの内容
-  // （役割と実装予定フェーズ）を淡く表示したまま流れの中に置く。
-  const expanded = status === 'done' ? (override ?? false) : true;
   const chipLabel =
     status === 'done' && stage.transit ? '通過' : STATUS_LABEL[status];
   /** 物質がこのノードを離れた（下流の線が「辿った経路」になる） */
@@ -246,28 +274,26 @@ function FlowNode({
         )}
       </div>
       <div className="flow-body">
-        <div className="flow-head">
+        <a
+          className="flow-head flow-link"
+          href={`#/stage/${stage.id}`}
+          aria-label={`${stage.label} の工程ページを開く`}
+        >
           <SheetGlyph variant={sheet} />
           <div className="flow-title">
             <h2>{stage.label}</h2>
             <p className="flow-role">{stage.role}</p>
           </div>
           <span className={`flow-chip is-${status}`}>{chipLabel}</span>
-          {status === 'done' && (
-            <button
-              type="button"
-              className="flow-toggle"
-              aria-expanded={expanded}
-              onClick={() => setOverride(!expanded)}
-            >
-              {expanded ? '畳む' : '開く'}
-            </button>
-          )}
-        </div>
-        {expanded ? (
-          <div className="flow-content">{children}</div>
-        ) : status === 'done' && summary ? (
+        </a>
+        {status === 'done' && summary ? (
           <p className="flow-summary">{summary}</p>
+        ) : status === 'waiting' && stage.placeholderPhase ? (
+          <p className="flow-summary">
+            未実装（プレースホルダ） / 実装予定: {stage.placeholderPhase}
+          </p>
+        ) : status === 'waiting' ? (
+          <p className="flow-summary">物質はまだ到達していません。</p>
         ) : null}
       </div>
     </li>
@@ -306,7 +332,36 @@ function MaterialReadout() {
   );
 }
 
-function DarkroomShell() {
+/** ハッシュからルートを読む: '' → トップ、#/stage/<id> → 工程ページ、#/lab → Laboratory */
+type Route =
+  | { kind: 'flow' }
+  | { kind: 'stage'; id: string }
+  | { kind: 'lab' };
+
+function parseRoute(hash: string): Route {
+  const stageMatch = /^#\/stage\/([\w-]+)$/.exec(hash);
+  if (stageMatch && STAGES.some((s) => s.id === stageMatch[1])) {
+    return { kind: 'stage', id: stageMatch[1] };
+  }
+  if (hash === '#/lab') return { kind: 'lab' };
+  return { kind: 'flow' };
+}
+
+function useHashRoute(): Route {
+  const [route, setRoute] = useState<Route>(() =>
+    parseRoute(typeof window === 'undefined' ? '' : window.location.hash),
+  );
+  useEffect(() => {
+    const onChange = () =>
+      setRoute(parseRoute(window.location.hash));
+    window.addEventListener('hashchange', onChange);
+    return () => window.removeEventListener('hashchange', onChange);
+  }, []);
+  return route;
+}
+
+/** トップページ: 工程の縦フロー（入口） */
+function FlowPage() {
   const session = useSession();
   const nodeRefs = useRef(new Map<string, HTMLElement | null>());
 
@@ -327,6 +382,98 @@ function DarkroomShell() {
   }, [activeStageId]);
 
   return (
+    <main className="flow-main">
+      <ol className="flow">
+        {STAGES.map((stage, i) => (
+          <FlowNode
+            key={stage.id}
+            stage={stage}
+            step={i + 1}
+            status={statuses[i]}
+            isLast={i === STAGES.length - 1}
+            nodeRef={(el) => {
+              nodeRefs.current.set(stage.id, el);
+            }}
+            summary={stageSummary(stage.id, session)}
+            sheet={sheetVariant(stage.id, session)}
+          />
+        ))}
+      </ol>
+
+      <section className="lab-entry">
+        <p className="lab-entry-note">
+          流れの外 — 工程には属さない研究モードへの独立した入口
+        </p>
+        <a className="lab-entry-link" href="#/lab">
+          <span className="lab-entry-title">Laboratory</span>
+          <span className="lab-entry-role">物理現象の観察・実験</span>
+        </a>
+      </section>
+    </main>
+  );
+}
+
+/** 工程ページ: 戻る導線 + 物質の到達状態の案内 + その工程の作業UI */
+function StagePage({ stage, step }: { stage: StageDef; step: number }) {
+  const session = useSession();
+  const status = stageStatus(stage.id, session);
+  const StageComponent = stage.component;
+
+  // ページへ移動したら先頭から表示する
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [stage.id]);
+
+  return (
+    <main className="stage-main">
+      <div className="page-bar">
+        <a className="page-back" href="#/">
+          ← 工程フローへ戻る
+        </a>
+        <span className="page-bar-label numeric">
+          {String(step).padStart(2, '0')} / {stage.label}
+        </span>
+        <span className={`flow-chip is-${status}`}>
+          {status === 'done' && stage.transit ? '通過' : STATUS_LABEL[status]}
+        </span>
+      </div>
+
+      {status === 'waiting' && (
+        <p className="page-notice">{waitingGuidance(stage.id)}</p>
+      )}
+
+      <div className="stage-body">
+        <StageComponent />
+      </div>
+    </main>
+  );
+}
+
+/** Laboratory ページ（流れの外） */
+function LabPage() {
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
+
+  return (
+    <main className="stage-main">
+      <div className="page-bar">
+        <a className="page-back" href="#/">
+          ← 工程フローへ戻る
+        </a>
+        <span className="page-bar-label">Laboratory</span>
+      </div>
+      <div className="stage-body">
+        <Laboratory />
+      </div>
+    </main>
+  );
+}
+
+function DarkroomShell() {
+  const route = useHashRoute();
+
+  return (
     <div className="app">
       <header className="app-header">
         <div className="app-title">
@@ -336,43 +483,23 @@ function DarkroomShell() {
         <MaterialReadout />
       </header>
 
-      <main className="flow-main">
-        <ol className="flow">
-          {STAGES.map((stage, i) => {
-            const status = statuses[i];
-            const StageComponent = stage.component;
-            return (
-              <FlowNode
-                key={stage.id}
-                stage={stage}
-                step={i + 1}
-                status={status}
-                isLast={i === STAGES.length - 1}
-                nodeRef={(el) => {
-                  nodeRefs.current.set(stage.id, el);
-                }}
-                summary={stageSummary(stage.id, session)}
-                sheet={sheetVariant(stage.id, session)}
-              >
-                <StageComponent />
-              </FlowNode>
-            );
-          })}
-        </ol>
-
-        <section className="lab-entry">
-          <p className="lab-entry-note">
-            流れの外 — 工程には属さない研究モードへの独立した入口
-          </p>
-          <Laboratory />
-        </section>
-      </main>
+      {route.kind === 'stage' ? (
+        <StagePage
+          stage={STAGES.find((s) => s.id === route.id) ?? STAGES[0]}
+          step={(STAGES.findIndex((s) => s.id === route.id) ?? 0) + 1}
+        />
+      ) : route.kind === 'lab' ? (
+        <LabPage />
+      ) : (
+        <FlowPage />
+      )}
 
       <footer className="app-footer">
         <p>
           Phase 1 — 触れるプロトタイプ（Exposure Bench / Wet Bench / Light
-          Table）。メイン画面は工程の縦フローで、物質は工程の完了に合わせて
-          下流へ移動します。 物理モデルは近似・実験的モデルであり、表示される数値は
+          Table）。トップページは工程の縦フローで、物質は工程の完了に合わせて
+          下流へ移動します。各工程のシートを開くと、その工程のページへ移動します。
+          物理モデルは近似・実験的モデルであり、表示される数値は
           メーカー公表値または未校正の候補値です。他の空間はプレースホルダです。
         </p>
       </footer>
