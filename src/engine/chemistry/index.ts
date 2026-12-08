@@ -2,11 +2,18 @@
  * 化学現像（仕様書 5.6 / 5.7 / 5.8）— 本プロジェクトの中核。
  *
  * 反応拡散系として扱う。簡略化した反応速度:
- *   R = k(T) · C · A / (1 + βB)
+ *   R = k(T) · C · A · (1 + κM) / (1 + βB)
  *   ∂A/∂t = −R
  *   ∂M/∂t = ηR
  *   ∂C/∂t = D_C∇²C − αR + q(C_bulk − C)
  *   ∂B/∂t = D_B∇²B + γR − μB
+ *
+ * (1 + κM) は金属銀による自己触媒の項: 現像銀のフィラメントが成長する
+ * ほど還元が進みやすくなる効果と、粒子ごとの誘導期の分布を、場の量で
+ * 近似したものである。一次反応だけでは実測特性曲線の時間発展
+ * （6 分→12 分の濃度比が低・中露光部で 2 を超える）が再現できないため、
+ * F-4017 校正の過程で導入した（research/calibration/ 参照）。κ = 0 で
+ * 従来の候補式に戻る。
  *
  * 温度依存性は Arrhenius 型の相対式を使う:
  *   k(T) = k₀ · exp(−Eₐ/R · (1/T − 1/T_ref))
@@ -68,6 +75,8 @@ export interface DevelopmentParameters {
   referenceTemperatureK: number;
   /** β: 抑制物質の効き */
   inhibitorStrength: number;
+  /** κ: 金属銀による自己触媒の強さ（0 で無効） */
+  autocatalysis: number;
   /** η: 銀生成の効率 */
   silverYield: number;
   /** α: 反応あたりの主薬消費 */
@@ -93,6 +102,7 @@ export const DEFAULT_DEVELOPMENT_PARAMETERS: DevelopmentParameters = {
   activationEnergyJPerMol: 50000,
   referenceTemperatureK: 293.15,
   inhibitorStrength: 2.0,
+  autocatalysis: 0,
   silverYield: 1.0,
   developerConsumption: 0.05,
   inhibitorGeneration: 0.1,
@@ -212,8 +222,12 @@ function substep(
     const a = A[i];
     const c = C[i];
     const b = B[i];
-    // 反応速度 R = k(T) · C · A / (1 + βB)。A が尽きたら反応しない。
-    const r = a > 0 ? (k * c * a) / (1 + params.inhibitorStrength * b) : 0;
+    // 反応速度 R = k(T) · C · A · (1 + κM) / (1 + βB)。A が尽きたら反応しない。
+    const r =
+      a > 0
+        ? (k * c * a * (1 + params.autocatalysis * M[i])) /
+          (1 + params.inhibitorStrength * b)
+        : 0;
     const dA = r * dt;
     aOut[i] = a - dA > 0 ? a - dA : 0;
     mOut[i] = M[i] + params.silverYield * dA;

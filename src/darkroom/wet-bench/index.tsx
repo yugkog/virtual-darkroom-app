@@ -2,19 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DevelopmentParameters, DevelopmentState } from '../../engine/chemistry';
 import {
   CHEMISTRY_MODEL_INFO,
-  DEFAULT_DEVELOPMENT_PARAMETERS,
   createDevelopmentState,
   stepDevelopment,
 } from '../../engine/chemistry';
-import {
-  DEFAULT_SILVER_DENSITY_CALIBRATION,
-  densityFromSilver,
-} from '../../engine/densitometry';
+import { TRIX400_D76_LARGETANK_CALIBRATION } from '../../engine/chemistry/calibration';
+import { densityFromSilver } from '../../engine/densitometry';
 import { useSession } from '../../app/session';
 import { FieldCanvas, clamp01 } from '../FieldCanvas';
 import type { FieldMapper } from '../FieldCanvas';
 
-/** 撹拌中に一時的に上げるバルク交換係数 q [1/s]（未校正の候補値） */
+/**
+ * 現像条件は TRI-X 400 + D-76（原液）/ Large Tank を前提とし、パラメータは
+ * F-4017 実測特性曲線へのフィット済み校正レコードから取る。
+ * 残差が残るため精度分類は Experimental のまま（校正レコード参照）。
+ */
+const BASE_PARAMETERS = TRIX400_D76_LARGETANK_CALIBRATION.parameters;
+const DENSITY_CALIBRATION = TRIX400_D76_LARGETANK_CALIBRATION.silverDensity;
+/** 撹拌中に一時的に上げるバルク交換係数 q [1/s]（校正時の撹拌条件と同一） */
 const AGITATED_EXCHANGE_RATE = 0.05;
 /** 1回の撹拌の継続時間 [s]（シミュレーション時間） */
 const AGITATION_DURATION_SEC = 5;
@@ -109,10 +113,10 @@ export function WetBench() {
         const isAgitating = current.timeSec < boostUntilRef.current;
         setAgitating(isAgitating);
         const params: DevelopmentParameters = {
-          ...DEFAULT_DEVELOPMENT_PARAMETERS,
+          ...BASE_PARAMETERS,
           exchangeRatePerSec: isAgitating
             ? AGITATED_EXCHANGE_RATE
-            : DEFAULT_DEVELOPMENT_PARAMETERS.exchangeRatePerSec,
+            : BASE_PARAMETERS.exchangeRatePerSec,
         };
         current = stepDevelopment(current, params, dt);
       }
@@ -154,9 +158,7 @@ export function WetBench() {
     const current = stateRef.current;
     if (!current) return;
     setRunning(false);
-    session.setNegativeDensity(
-      densityFromSilver(current.metallicSilver, DEFAULT_SILVER_DENSITY_CALIBRATION),
-    );
+    session.setNegativeDensity(densityFromSilver(current.metallicSilver, DENSITY_CALIBRATION));
   };
 
   const resetDevelopment = () => {
@@ -170,9 +172,7 @@ export function WetBench() {
 
   const density = useMemo(
     () =>
-      devState
-        ? densityFromSilver(devState.metallicSilver, DEFAULT_SILVER_DENSITY_CALIBRATION)
-        : null,
+      devState ? densityFromSilver(devState.metallicSilver, DENSITY_CALIBRATION) : null,
     [devState],
   );
 
@@ -200,10 +200,13 @@ export function WetBench() {
 
       <p className="room-description">
         潜像の現像可能割合で初期化した未反応銀塩 A を、主薬濃度 C・金属銀 M・
-        抑制物質 B とともに時間発展させます。反応速度は候補式 R = k(T)·C·A/(1+βB)、
-        温度依存は Arrhenius 型、拡散は近傍平均（ラプラシアン近似）です。
-        <strong>パラメータはすべて未校正の候補値</strong>であり、特定の現像液・
-        フィルムの実測値ではありません。
+        抑制物質 B とともに時間発展させます。反応速度は R = k(T)·C·A·(1+κM)/(1+βB)
+        （金属銀による自己触媒の項を含む）、温度依存は Arrhenius 型、拡散は
+        近傍平均（ラプラシアン近似）です。パラメータは TRI-X 400 + D-76 /
+        20℃ / Large Tank の条件で Kodak F-4017 の実測特性曲線にフィットした
+        値を使います（全 244 点で RMSE 0.156）。ただし残差がデジタイズ誤差を
+        大きく上回るため、精度分類は Calibrated とせず Experimental のままです。
+        温度依存（活性化エネルギー）は未校正で、20℃ 以外は近似として扱います。
       </p>
 
       <div className="bench-controls">
@@ -286,8 +289,9 @@ export function WetBench() {
             現像をリセット
           </button>
           <span className="accuracy-badge">
-            精度分類: {CHEMISTRY_MODEL_INFO.accuracy} / Approximation
-            （現像モデル・未校正の候補値）
+            精度分類: {TRIX400_D76_LARGETANK_CALIBRATION.accuracy}
+            （現像モデル: F-4017 実測曲線へフィット済み・RMSE{' '}
+            {TRIX400_D76_LARGETANK_CALIBRATION.fit.rmse.toFixed(3)}、Calibrated 未達）
           </span>
         </div>
       </div>
@@ -297,7 +301,9 @@ export function WetBench() {
           <h3>現在の濃度フィールド（シミュレーション状態から毎ステップ計算）</h3>
           <FieldCanvas field={density} map={densityMapper} />
           <p className="control-note">
-            D = basePlusFog + coveringPower·M（校正関数・係数は未校正の候補値）。
+            D = basePlusFog + coveringPower·M（係数は F-4017 フィット値:
+            basePlusFog {DENSITY_CALIBRATION.basePlusFog.toFixed(3)} / coveringPower{' '}
+            {DENSITY_CALIBRATION.coveringPower.toFixed(2)}）。
             平均 D: <span className="numeric">{mean(density.data).toFixed(3)}</span> /
             平均金属銀 M: <span className="numeric">{mean(devState.metallicSilver.data).toFixed(3)}</span>
           </p>
