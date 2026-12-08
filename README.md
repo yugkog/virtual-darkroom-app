@@ -4,6 +4,27 @@
 
 開発仕様書: [docs/spec.md](docs/spec.md) / Phase 0 計画: [docs/phase0-plan.md](docs/phase0-plan.md)
 
+## 起動方法
+
+前提: Node.js 20 以上と npm がインストールされていること。
+
+```bash
+git clone https://github.com/yugkog/virtual-darkroom-app.git
+cd virtual-darkroom-app
+npm install
+npm run dev
+```
+
+起動後に表示される URL（通常は http://localhost:5173/ ）をブラウザで開くとアプリが表示されます。同じネットワーク内のスマートフォンから開く場合は、ターミナルに表示される Network の URL を使います。
+
+その他のコマンド:
+
+```bash
+npm run build    # 本番用ビルド（dist/ に出力）
+npm run preview  # ビルド結果をローカルで確認
+npm test         # 単体テスト（Vitest）
+```
+
 ## 概要
 
 Xperiaで撮影したRAW画像（DNG）を入力として、銀塩写真の露光、潜像形成、化学現像、定着、焼き付け、印画紙現像までをブラウザ上でシミュレーションするアプリケーションです。
