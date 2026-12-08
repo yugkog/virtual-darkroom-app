@@ -1,0 +1,164 @@
+/*
+ * 視覚設計（仕様書 7）:
+ * 黒・チャコールを基調とし、色は材料の識別と物理状態の表示にのみ使う。
+ * 境界線やカードの過剰使用、装飾的グラデーションは避ける。
+ */
+:root {
+  --bg: #0c0c0d;
+  --bg-bench: #141416;
+  --bg-raised: #1c1c1f;
+  --text: #d8d8d5;
+  --text-dim: #8a8a86;
+  --text-faint: #5c5c58;
+  --accent: #b8b0a0;
+  --font: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP',
+    'Yu Gothic UI', system-ui, sans-serif;
+  --font-numeric: 'SF Mono', 'Roboto Mono', ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header {
+  padding: 20px 24px 12px;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.35em;
+}
+
+.app-subtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  letter-spacing: 0.12em;
+}
+
+.app-body {
+  flex: 1;
+  display: flex;
+  gap: 0;
+  min-height: 0;
+}
+
+.room-nav {
+  width: 200px;
+  flex-shrink: 0;
+  padding: 12px 0;
+  background: var(--bg-bench);
+}
+
+.room-nav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nav-item {
+  display: block;
+  width: 100%;
+  padding: 10px 20px;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-item:hover {
+  color: var(--text);
+}
+
+.nav-item.is-active {
+  color: var(--text);
+  background: var(--bg-raised);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.room-main {
+  flex: 1;
+  padding: 28px 32px;
+  min-width: 0;
+}
+
+.room-header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+.room-role {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.room-description {
+  margin: 20px 0 0;
+  max-width: 40em;
+  font-size: 14px;
+  line-height: 1.9;
+  color: var(--text);
+}
+
+.room-status {
+  margin: 24px 0 0;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-family: var(--font-numeric);
+}
+
+.app-footer {
+  padding: 12px 24px 16px;
+}
+
+.app-footer p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-faint);
+  line-height: 1.7;
+}
+
+@media (max-width: 720px) {
+  .app-body {
+    flex-direction: column;
+  }
+
+  .room-nav {
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  .room-nav ul {
+    display: flex;
+    white-space: nowrap;
+  }
+
+  .room-main {
+    padding: 20px;
+  }
+}
