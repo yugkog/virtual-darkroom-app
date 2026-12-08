@@ -2,6 +2,17 @@
 
 仕様書: [spec.md](spec.md) セクション10（Phase 0）およびセクション11（開発指示）に基づく。
 
+## 進捗（2026-12-08 時点）
+
+- 項目1（文献・既存実装の分析）: 完了。`research/references/` に geigel-musgrave-1997.md / filmulator.md / spektrafilm.md / newson-2017-grain.md。
+- 項目2（実機DNG取得）: 本人の作業として未実施（テスト撮影とフィクスチャ配置方針の決定が残る）。
+- 項目3（RAWデコード検証）: ブラウザ外スパイクまで完了。`research/raw-decode-libraw-wasm.md`。LibRaw-Wasm は条件付きで導入可の見通し。ブラウザ＋実DNG検証が残る。
+- 項目4（WebGPU・性能）: 計画まで完了。`docs/webgpu-performance-memo.md`。実測は本人の Xperia が必要。
+- 項目5（Kodak特性曲線デジタイズ）: 完了。`research/digitized-data/` に conditions.md と CSV（6・8・10・12分 × 61点、推定誤差 density ±0.03 / logE ±0.02）。趾部（logE < −2.70）は未抽出で手動デジタイズ計画を記録。なお特性曲線は資料の印刷ページ8（Large Tank 条件）。
+- 項目6（物理量・材料データ構造の決定）: 未着手。
+- 項目7（UIプロトタイプ）: アプリシェル済み。物質の移動を表す低忠実度プロトタイプは未着手（追加マイルストーンの「触れるプロトタイプ」で一部前倒し予定）。
+- 項目8（検証計画）: 完了。`tests/validation-plan.md`。
+
 ## 目的
 
 本格実装に入る前に、技術的な成立性と校正の土台を固める。Phase 0 の成果物は「技術調査書、材料データ、RAWデコーダー、検証計画」であり、暗室体験そのものは作らない。
