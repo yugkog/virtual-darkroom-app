@@ -13,6 +13,8 @@ const negativeMapper: FieldMapper = (d) => {
 export function LightTable() {
   const session = useSession();
   const { negativeDensity, latent, devState } = session;
+  /** Archive から呼び出して表示中のネガか（現像状態を伴わない確定ネガ） */
+  const viewingArchived = negativeDensity !== null && devState === null;
 
   const stats = useMemo(() => {
     if (!negativeDensity) return null;
@@ -73,6 +75,42 @@ export function LightTable() {
           </p>
         )}
       </div>
+
+      {viewingArchived ? (
+        <div className="bench-controls">
+          <p className="control-note">
+            Archive に保管されたネガを呼び出して表示しています。
+            このネガは独立したオブジェクトとして保持されており、
+            現在の工程には影響しません。
+          </p>
+          <div className="control-row">
+            <button
+              type="button"
+              className="bench-button"
+              onClick={() => session.setNegativeDensity(null)}
+            >
+              表示を終了する
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="bench-controls">
+          <p className="control-note">
+            別の現像条件で比較したい場合は、現在のネガを Archive に保管して、
+            保存された潜像から別の現像試行へ分岐できます（仕様書 2.2）。
+            潜像はそのまま保持され、Wet Bench から新しい現像を始められます。
+          </p>
+          <div className="control-row">
+            <button
+              type="button"
+              className="bench-button"
+              onClick={() => session.archiveCurrentNegative()}
+            >
+              ネガを保管し、潜像から別の現像試行を分岐する
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

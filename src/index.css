@@ -125,65 +125,262 @@ body {
   white-space: nowrap;
 }
 
-.app-body {
+/* --- 工程フロー: 1本の縦の流れの上に工程が並ぶ（本人の手描きスケッチ） --- */
+
+.flow-main {
   flex: 1;
-  display: flex;
-  min-height: 0;
+  width: min(880px, 100%);
+  margin: 0 auto;
+  padding: 10px 24px 44px;
 }
 
-/* ステーション一覧: 工程順に並ぶ。番号は順序そのものを示す情報 */
-.room-nav {
-  width: 208px;
-  flex-shrink: 0;
-  padding: 14px 0;
-  background: var(--bench);
-}
-
-.room-nav ol {
+.flow {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.nav-item {
+.flow-node {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
-  width: 100%;
-  padding: 9px 20px;
-  background: none;
-  border: none;
-  color: var(--emulsion);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  gap: 18px;
+  scroll-margin-top: 16px;
 }
 
-.nav-step {
-  font-size: 11px;
+/* 左端のレール: 工程番号と、ノード同士を結ぶ線 */
+.flow-rail {
+  width: 36px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 24px;
+}
+
+.flow-step {
+  font-size: 12px;
   color: var(--fog);
 }
 
-.nav-item:hover {
-  color: var(--paper);
-}
-
-.nav-item.is-active {
-  color: var(--paper);
-  background: var(--steel);
-  box-shadow: inset 2px 0 0 var(--paper);
-}
-
-.nav-item.is-active .nav-step {
+.flow-node.is-active .flow-step,
+.flow-node.is-current .flow-step {
   color: var(--safelight);
 }
 
-.room-main {
+.flow-line {
   flex: 1;
-  padding: 30px 36px 36px;
+  width: 2px;
+  min-height: 30px;
+  margin-top: 10px;
+  background: var(--steel-edge);
+}
+
+/* 物質が通過した区間は、辿った経路として一段明るくする */
+.flow-line.is-traveled {
+  background: var(--fog);
+}
+
+.flow-body {
+  flex: 1;
   min-width: 0;
+  margin-bottom: 24px;
+  padding: 18px 22px 24px;
+  background: var(--bench);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+}
+
+/* 完了した工程は台帳の1行のように静かに残る */
+.flow-node.is-done .flow-body {
+  background: transparent;
+  box-shadow: none;
+  padding-top: 14px;
+  padding-bottom: 6px;
+}
+
+/* 未到達の工程は淡く、操作できない */
+.flow-node.is-waiting .flow-body {
+  background: transparent;
+  box-shadow: none;
+}
+
+.flow-node.is-waiting {
+  opacity: 0.5;
+}
+
+.flow-node.is-waiting .flow-content {
+  pointer-events: none;
+}
+
+.flow-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.flow-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.flow-title h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.flow-role {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--emulsion);
+}
+
+.flow-chip {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--fog);
+  padding: 3px 8px;
+}
+
+.flow-chip.is-active,
+.flow-chip.is-current {
+  color: var(--safelight);
+  background: rgba(197, 138, 46, 0.12);
+}
+
+.flow-toggle {
+  flex-shrink: 0;
+  background: var(--steel);
+  border: 1px solid var(--steel-edge);
+  border-radius: 2px;
+  color: var(--paper);
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.flow-toggle:hover {
+  background: var(--steel-hover);
+}
+
+.flow-summary {
+  margin: 10px 0 0;
+  max-width: 46em;
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--emulsion);
+}
+
+.flow-content {
+  margin-top: 4px;
+}
+
+/* ノードの見出しはフロー側で出すため、空間側の見出しと番号は隠す */
+.flow-node .room-header,
+.flow-node .room-step-ghost {
+  display: none;
+}
+
+.flow-content .room-description {
+  margin-top: 10px;
+}
+
+/* スケッチのシート状オブジェクト: 波打つシートの上に四角いシートが重なる */
+.sheet-glyph {
+  flex-shrink: 0;
+}
+
+.sheet-wave {
+  fill: rgba(233, 231, 224, 0.05);
+  stroke: var(--fog);
+  stroke-width: 1;
+}
+
+.sheet-front {
+  stroke: var(--fog);
+  stroke-width: 1;
+}
+
+.sheet-film .sheet-front {
+  fill: #26262a; /* 未露光フィルム */
+}
+
+.sheet-latent .sheet-front {
+  fill: #46525e; /* 潜像（淡い青灰） */
+}
+
+.sheet-developing .sheet-front {
+  fill: #4a3a20; /* 現像中（安全光に染まる） */
+  stroke: var(--safelight);
+}
+
+.sheet-negative .sheet-front {
+  fill: #6e6c64; /* ネガ */
+}
+
+.sheet-paper .sheet-front {
+  fill: var(--paper); /* 印画紙 */
+}
+
+.sheet-stored .sheet-front {
+  fill: #3d3f45; /* 保管物 */
+  stroke: var(--emulsion);
+}
+
+/* Archive: 分岐で保管されたネガの一覧 */
+.archive-list {
+  margin-top: 26px;
+}
+
+.archive-list h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--emulsion);
+}
+
+.archive-list ul {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.archive-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--steel);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.archive-item-label {
+  font-weight: 500;
+}
+
+.archive-item-readings {
+  font-size: 12px;
+  color: var(--emulsion);
+}
+
+/* Laboratory: 流れの外の独立した入口 */
+.lab-entry {
+  position: relative;
+  margin-top: 6px;
+  padding: 18px 22px 24px;
+  background: var(--bench);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+}
+
+.lab-entry-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--fog);
 }
 
 .room-header h2 {
@@ -445,31 +642,25 @@ body {
 }
 
 @media (max-width: 720px) {
-  .app-body {
-    flex-direction: column;
+  .flow-main {
+    padding: 8px 14px 36px;
   }
 
-  .room-nav {
-    width: 100%;
-    overflow-x: auto;
-    padding: 8px 0;
+  .flow-node {
+    gap: 10px;
   }
 
-  .room-nav ol {
-    display: flex;
-    white-space: nowrap;
+  .flow-rail {
+    width: 26px;
   }
 
-  .nav-item {
-    padding: 8px 14px;
+  .flow-body {
+    padding: 14px 16px 18px;
   }
 
-  .nav-item.is-active {
-    box-shadow: inset 0 -2px 0 var(--paper);
-  }
-
-  .room-main {
-    padding: 22px 20px 28px;
+  .sheet-glyph {
+    width: 38px;
+    height: 32px;
   }
 
   .room-step-ghost {
@@ -483,7 +674,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nav-item,
+  .flow-toggle,
   .bench-button {
     transition: none;
   }
