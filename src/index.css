@@ -1,19 +1,23 @@
 /*
- * 視覚設計（仕様書 7）:
- * 黒・チャコールを基調とし、色は材料の識別と物理状態の表示にのみ使う。
- * 境界線やカードの過剰使用、装飾的グラデーションは避ける。
+ * 視覚設計（仕様書 7 / docs/design-plan.md）:
+ * 暗室と工業用計測器を題材にする。区切りは線ではなく面の明度差と影で作り、
+ * 色は安全光アンバー1色を物理状態の表示だけに使う。
+ * 数値は読み取り値として等幅で揃え、ラベルには使わない。
  */
 :root {
-  --bg: #0c0c0d;
-  --bg-bench: #141416;
-  --bg-raised: #1c1c1f;
-  --text: #d8d8d5;
-  --text-dim: #8a8a86;
-  --text-faint: #5c5c58;
-  --accent: #b8b0a0;
-  --font: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP',
-    'Yu Gothic UI', system-ui, sans-serif;
-  --font-numeric: 'SF Mono', 'Roboto Mono', ui-monospace, monospace;
+  --room: #0e0e10; /* 暗室の闇 */
+  --bench: #151619; /* 作業台 */
+  --steel: #22242a; /* 現像タンクのステンレス（浮いた面・操作部品） */
+  --steel-hover: #2a2c33;
+  --steel-edge: #34373f; /* 機能上必要な境界だけ */
+  --paper: #e9e7e0; /* 印画紙の白（主文字） */
+  --emulsion: #9b988e; /* 乳剤グレー（副次文字） */
+  --fog: #605f59; /* ベースフォグ（最弱の文字） */
+  --safelight: #c58a2e; /* 安全光アンバー（物理状態の表示専用） */
+  --signal: #c4704f; /* 失敗の表示 */
+  --font: 'IBM Plex Sans JP', 'Hiragino Kaku Gothic ProN', 'Hiragino Sans',
+    'Noto Sans JP', 'Yu Gothic UI', system-ui, sans-serif;
+  --font-numeric: 'IBM Plex Mono', ui-monospace, 'SF Mono', monospace;
 }
 
 * {
@@ -24,11 +28,28 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--room);
+  color: var(--paper);
   font-family: var(--font);
+  font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
+
+::selection {
+  background: rgba(197, 138, 46, 0.35);
+}
+
+.numeric {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--safelight);
+  outline-offset: 2px;
+}
+
+/* --- 暗室シェル --- */
 
 .app {
   min-height: 100vh;
@@ -36,100 +57,162 @@ body {
   flex-direction: column;
 }
 
+/* 銘板バー: 計器の前面パネルのように、名前と状態読み取りだけを置く */
 .app-header {
-  padding: 20px 24px 12px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+  padding: 18px 24px 14px;
+  background: var(--room);
+}
+
+.app-title {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  flex-wrap: wrap;
 }
 
 .app-header h1 {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.35em;
+  letter-spacing: 0.24em; /* 計器の刻印としての銘板表記 */
 }
 
 .app-subtitle {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 12px;
-  color: var(--text-dim);
-  letter-spacing: 0.12em;
+  color: var(--emulsion);
+}
+
+.material-readout {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--emulsion);
+}
+
+.state-lamp {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fog);
+  flex-shrink: 0;
+}
+
+.state-lamp.is-live {
+  background: var(--safelight);
+  box-shadow: 0 0 8px rgba(197, 138, 46, 0.55);
+}
+
+.material-readout-value {
+  color: var(--paper);
+  font-weight: 500;
+}
+
+.material-readout-source {
+  font-family: var(--font-numeric);
+  font-size: 11px;
+  color: var(--fog);
+  max-width: 22em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-body {
   flex: 1;
   display: flex;
-  gap: 0;
   min-height: 0;
 }
 
+/* ステーション一覧: 工程順に並ぶ。番号は順序そのものを示す情報 */
 .room-nav {
-  width: 200px;
+  width: 208px;
   flex-shrink: 0;
-  padding: 12px 0;
-  background: var(--bg-bench);
+  padding: 14px 0;
+  background: var(--bench);
 }
 
-.room-nav ul {
+.room-nav ol {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
 .nav-item {
-  display: block;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
   width: 100%;
-  padding: 10px 20px;
+  padding: 9px 20px;
   background: none;
   border: none;
-  color: var(--text-dim);
+  color: var(--emulsion);
   font: inherit;
   font-size: 13px;
-  letter-spacing: 0.06em;
   text-align: left;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.nav-step {
+  font-size: 11px;
+  color: var(--fog);
 }
 
 .nav-item:hover {
-  color: var(--text);
+  color: var(--paper);
 }
 
 .nav-item.is-active {
-  color: var(--text);
-  background: var(--bg-raised);
-  box-shadow: inset 2px 0 0 var(--accent);
+  color: var(--paper);
+  background: var(--steel);
+  box-shadow: inset 2px 0 0 var(--paper);
+}
+
+.nav-item.is-active .nav-step {
+  color: var(--safelight);
 }
 
 .room-main {
   flex: 1;
-  padding: 28px 32px;
+  padding: 30px 36px 36px;
   min-width: 0;
 }
 
 .room-header h2 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .room-role {
   margin: 6px 0 0;
   font-size: 13px;
-  color: var(--text-dim);
+  color: var(--emulsion);
 }
 
 .room-description {
   margin: 20px 0 0;
-  max-width: 40em;
+  max-width: 42em;
   font-size: 14px;
   line-height: 1.9;
-  color: var(--text);
+  color: var(--paper);
 }
 
 .room-status {
-  margin: 24px 0 0;
-  font-size: 12px;
-  color: var(--text-faint);
+  margin: 28px 0 0;
   font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--fog);
 }
 
 .app-footer {
@@ -139,18 +222,42 @@ body {
 .app-footer p {
   margin: 0;
   font-size: 11px;
-  color: var(--text-faint);
+  color: var(--fog);
   line-height: 1.7;
+  max-width: 72em;
 }
 
-/* --- Phase 1 プロトタイプ用コントロール（最小限） --- */
+/* プレースホルダ: 背景の大きな番号は工程順を示す情報として置く */
+.room-placeholder {
+  position: relative;
+}
+
+.room-step-ghost {
+  position: absolute;
+  top: -18px;
+  right: 0;
+  z-index: 0;
+  font-size: 9rem;
+  font-weight: 500;
+  line-height: 1;
+  color: rgba(233, 231, 224, 0.05);
+  pointer-events: none;
+  user-select: none;
+}
+
+.room-placeholder > *:not(.room-step-ghost) {
+  position: relative;
+  z-index: 1;
+}
+
+/* --- 操作部品（計器のつまみと押しボタン） --- */
 
 .bench-controls {
-  margin: 24px 0 0;
+  margin: 26px 0 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  max-width: 44em;
+  gap: 16px;
+  max-width: 46em;
 }
 
 .control-row {
@@ -163,89 +270,142 @@ body {
 
 .control-row label,
 .control-label {
-  color: var(--text-dim);
+  color: var(--emulsion);
   min-width: 13em;
 }
 
 .control-row input[type='range'] {
   flex: 1;
   min-width: 160px;
-  accent-color: var(--accent);
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2px;
+  background: var(--steel-edge);
+  border-radius: 1px;
+  cursor: pointer;
+}
+
+.control-row input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--steel);
+  border: 1px solid var(--fog);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+.control-row input[type='range']::-moz-range-thumb {
+  width: 14px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--steel);
+  border: 1px solid var(--fog);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
 }
 
 .control-row input[type='number'] {
   width: 7em;
-  background: var(--bg-raised);
-  border: 1px solid #333336;
-  color: var(--text);
-  padding: 5px 8px;
+  background: var(--steel);
+  border: 1px solid var(--steel-edge);
+  border-radius: 2px;
+  color: var(--paper);
+  padding: 6px 8px;
   font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
 }
 
 .control-row input[type='file'] {
-  color: var(--text-dim);
+  color: var(--emulsion);
+  font: inherit;
   font-size: 13px;
 }
 
+.control-row input[type='file']::file-selector-button {
+  background: var(--steel);
+  border: 1px solid var(--steel-edge);
+  border-radius: 2px;
+  color: var(--paper);
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 14px;
+  margin-right: 12px;
+  cursor: pointer;
+}
+
+.control-row input[type='file']::file-selector-button:hover {
+  background: var(--steel-hover);
+}
+
 .bench-button {
-  background: var(--bg-raised);
-  border: 1px solid #333336;
-  color: var(--text);
+  background: var(--steel);
+  border: 1px solid var(--steel-edge);
+  border-radius: 2px;
+  color: var(--paper);
   font: inherit;
   font-size: 13px;
   padding: 7px 14px;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
 
 .bench-button:hover:not(:disabled) {
-  background: #26262a;
+  background: var(--steel-hover);
 }
 
 .bench-button:disabled {
-  color: var(--text-faint);
+  color: var(--fog);
   cursor: not-allowed;
 }
 
+/* 選択中の設定値は、安全光色の下線で示す（状態表示としての色の使用） */
 .bench-button.is-active {
-  box-shadow: inset 0 0 0 1px var(--accent);
-  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--safelight);
+  color: var(--paper);
 }
 
+/* 精度分類は枠で囲わず、読み取り値の行として置く */
 .accuracy-badge {
-  font-size: 11px;
-  color: var(--text-dim);
-  border: 1px solid #333336;
-  padding: 4px 8px;
-  letter-spacing: 0.04em;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--emulsion);
+}
+
+.accuracy-badge::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: var(--emulsion);
+  flex-shrink: 0;
 }
 
 .control-note {
   font-size: 12px;
-  color: var(--text-dim);
+  color: var(--emulsion);
   line-height: 1.8;
 }
 
 .control-error {
   margin: 0;
   font-size: 13px;
-  color: #d08a7a;
+  color: var(--signal);
 }
 
-.numeric {
-  font-family: var(--font-numeric);
-}
+/* --- フィールド（台の上の物体） --- */
 
 .field-block {
-  margin: 28px 0 0;
+  margin: 30px 0 0;
 }
 
 .field-block h3 {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   font-size: 13px;
   font-weight: 500;
-  color: var(--text-dim);
-  letter-spacing: 0.06em;
+  color: var(--emulsion);
 }
 
 .field-canvas {
@@ -254,6 +414,34 @@ body {
   width: 100%;
   height: auto;
   background: #000;
+  box-shadow:
+    0 0 0 1px #26272c,
+    0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+/*
+ * Light Table: 実際に光っている台として表現する（大胆さを使う唯一の場所）。
+ * 発光面の明かりの落ち方を穏やかなグラデーションで示し、
+ * ネガはその上に置かれた物体として影を持つ。
+ */
+.lightbox {
+  display: inline-block;
+  max-width: 100%;
+  padding: 26px;
+  background: radial-gradient(
+    ellipse at center,
+    #f2f0e9 0%,
+    #dddacd 78%,
+    #c9c6ba 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.35),
+    inset 0 0 42px rgba(0, 0, 0, 0.18),
+    0 0 34px rgba(233, 231, 224, 0.07);
+}
+
+.lightbox .field-canvas {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
 }
 
 @media (max-width: 720px) {
@@ -264,14 +452,39 @@ body {
   .room-nav {
     width: 100%;
     overflow-x: auto;
+    padding: 8px 0;
   }
 
-  .room-nav ul {
+  .room-nav ol {
     display: flex;
     white-space: nowrap;
   }
 
+  .nav-item {
+    padding: 8px 14px;
+  }
+
+  .nav-item.is-active {
+    box-shadow: inset 0 -2px 0 var(--paper);
+  }
+
   .room-main {
-    padding: 20px;
+    padding: 22px 20px 28px;
+  }
+
+  .room-step-ghost {
+    font-size: 6rem;
+    top: -8px;
+  }
+
+  .lightbox {
+    padding: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-item,
+  .bench-button {
+    transition: none;
   }
 }

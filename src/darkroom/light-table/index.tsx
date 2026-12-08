@@ -61,7 +61,9 @@ export function LightTable() {
       </p>
 
       <div className="field-block">
-        <FieldCanvas field={negativeDensity} map={negativeMapper} />
+        <div className="lightbox">
+          <FieldCanvas field={negativeDensity} map={negativeMapper} />
+        </div>
         {stats && (
           <p className="control-note">
             Dmin: <span className="numeric">{stats.min.toFixed(3)}</span> / Dmax:{' '}
