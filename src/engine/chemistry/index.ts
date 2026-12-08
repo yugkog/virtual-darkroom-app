@@ -51,6 +51,16 @@ export const GAS_CONSTANT_J_PER_MOL_K = 8.314;
 export interface DevelopmentState {
   /** A: 現像可能な未反応銀塩量 */
   unreactedHalide: ScalarField;
+  /**
+   * A の光子数クラス別内訳（任意）。
+   * 存在する場合、unreactedHalide はその合計に一致するよう維持される。
+   * representativePhotons が 0 のクラスはカブリクラス（速度倍率は
+   * ClassKineticsParameters.fogRateMultiplier で与える）。
+   */
+  halideClasses?: {
+    representativePhotons: number[];
+    fields: ScalarField[];
+  };
   /** M: 生成された金属銀量 */
   metallicSilver: ScalarField;
   /** C: フィルム近傍の現像主薬濃度 */
@@ -64,6 +74,27 @@ export interface DevelopmentState {
   /** t: 経過時間 [s]（シミュレーション時間） */
   timeSec: number;
 }
+
+/**
+ * 光子数クラス別 kinetics のパラメータ（Phase 1 改訂）。
+ *
+ * 吸収光子数が多い粒子ほど潜像核が大きく現像速度が速いことを、
+ * クラス代表光子数 k に対する速度倍率 mult(k) = ((k+1)/(n+1))^exponent
+ * として表す（n は閾値光子数、k = n で mult = 1）。
+ * カブリクラス（代表光子数 0）は潜像核を持たないため、倍率を
+ * fogRateMultiplier の絶対値で別に与える。
+ */
+export interface ClassKineticsParameters {
+  /** 潜像核形成の閾値 n */
+  thresholdPhotons: number;
+  /** 速度倍率の指数（0 で全クラス同速 = 従来モデル） */
+  rateExponent: number;
+  /** カブリクラスの速度倍率（絶対値） */
+  fogRateMultiplier: number;
+}
+
+/** 反応・拡散層の厚さの既定値 [mm]（未校正の候補値） */
+export const DEFAULT_LAYER_THICKNESS_MM = 0.1;
 
 /** 反応拡散モデルのパラメータ（すべて未校正の候補値として扱う） */
 export interface DevelopmentParameters {
@@ -91,6 +122,17 @@ export interface DevelopmentParameters {
   inhibitorDiffusionMm2PerSec: number;
   /** q: バルク液との交換係数 [1/s]（撹拌で増加する） */
   exchangeRatePerSec: number;
+  /** 光子数クラス別 kinetics（任意。未指定なら単一速度の従来モデル） */
+  classKinetics?: ClassKineticsParameters;
+  /**
+   * タンク内の現像液量 [mL]（仕様書 5.7 の2領域モデル）。
+   * 指定した場合、バルク濃度 C_bulk は反応・拡散層との物質移動に
+   * 応じて減少する（質量収支を取る）。未指定（無限大）なら従来どおり
+   * C_bulk は定数に保たれる。Large Tank のような大容量条件は後者で近似する。
+   */
+  tankVolumeMl?: number;
+  /** 反応・拡散層の厚さ [mm]（層の体積 = フィルム面積 × 厚さ。未校正の候補値） */
+  layerThicknessMm?: number;
 }
 
 /**
@@ -146,7 +188,7 @@ export function createDevelopmentState(
     pixelSizeMm: f.pixelSizeMm,
     data: new Float32Array(f.data.length).fill(fill),
   });
-  return {
+  const state: DevelopmentState = {
     unreactedHalide: {
       width: f.width,
       height: f.height,
@@ -160,6 +202,68 @@ export function createDevelopmentState(
     temperatureK,
     timeSec: 0,
   };
+  if (latent.classes) {
+    state.halideClasses = {
+      representativePhotons: [...latent.classes.representativePhotons],
+      fields: latent.classes.fractions.map((cf) => ({
+        width: cf.width,
+        height: cf.height,
+        pixelSizeMm: cf.pixelSizeMm,
+        data: new Float32Array(cf.data),
+      })),
+    };
+  }
+  return state;
+}
+
+/** クラス代表光子数に対する速度倍率（カブリクラス = 代表 0 は絶対倍率） */
+export function classRateMultiplier(
+  representativePhotons: number,
+  ck: ClassKineticsParameters,
+): number {
+  if (representativePhotons <= 0) return ck.fogRateMultiplier;
+  return Math.pow(
+    (representativePhotons + 1) / (ck.thresholdPhotons + 1),
+    ck.rateExponent,
+  );
+}
+
+/**
+ * 現在の状態における反応速度 R の場 [1/s]（Laboratory の可視化用）。
+ * stepDevelopment の反応項と同一の式で計算する（クラス別 kinetics を含む）。
+ */
+export function reactionRateField(
+  state: DevelopmentState,
+  params: DevelopmentParameters,
+): ScalarField {
+  const { width, height, pixelSizeMm } = state.unreactedHalide;
+  const A = state.unreactedHalide.data;
+  const M = state.metallicSilver.data;
+  const C = state.developerConcentration.data;
+  const B = state.inhibitorConcentration.data;
+  const out = new Float32Array(A.length);
+  const k = rateConstantAt(params, state.temperatureK);
+  const ck = params.classKinetics;
+  const classes = state.halideClasses;
+  const mult =
+    ck && classes
+      ? classes.representativePhotons.map((p) => classRateMultiplier(p, ck))
+      : null;
+  for (let i = 0; i < A.length; i++) {
+    const denom = 1 + params.inhibitorStrength * B[i];
+    const auto = 1 + params.autocatalysis * M[i];
+    if (mult && classes) {
+      let r = 0;
+      for (let j = 0; j < classes.fields.length; j++) {
+        const aj = classes.fields[j].data[i];
+        if (aj > 0) r += mult[j] * aj;
+      }
+      out[i] = (k * C[i] * auto * r) / denom;
+    } else {
+      out[i] = A[i] > 0 ? (k * C[i] * A[i] * auto) / denom : 0;
+    }
+  }
+  return { width, height, pixelSizeMm, data: out };
 }
 
 function cloneField(f: ScalarField, data: Float32Array): ScalarField {
@@ -213,24 +317,74 @@ function substep(
   const q = params.exchangeRatePerSec;
   const cBulk = state.bulkConcentration;
 
+  // 光子数クラス別 kinetics の準備（クラスが無い場合は従来経路）
+  const ck = params.classKinetics;
+  const classes = state.halideClasses;
+  const useClasses = !!(
+    ck &&
+    classes &&
+    classes.fields.length === classes.representativePhotons.length &&
+    classes.fields.length > 0
+  );
+  const classMult: number[] | null = useClasses
+    ? classes!.representativePhotons.map((p) => classRateMultiplier(p, ck!))
+    : null;
+  const classOut: Float32Array[] | null = useClasses
+    ? classes!.fields.map(() => new Float32Array(n))
+    : null;
+
   const aOut = new Float32Array(n);
   const mOut = new Float32Array(n);
   const cOut = new Float32Array(n);
   const bOut = new Float32Array(n);
 
+  // バルク枯渇（仕様書 5.7 の2領域モデル）: 層↔バルクの交換は質量収支を取る。
+  // 層全体の体積 = フィルム面積 × 層厚。セルあたり体積で交換量を積算する。
+  const tankMl =
+    params.tankVolumeMl !== undefined &&
+    Number.isFinite(params.tankVolumeMl) &&
+    params.tankVolumeMl > 0
+      ? params.tankVolumeMl
+      : null;
+  const layerVolumeMl = tankMl
+    ? (w * h * pixelSizeMm * pixelSizeMm *
+        (params.layerThicknessMm ?? DEFAULT_LAYER_THICKNESS_MM)) /
+      1000
+    : 0;
+  const cellVolumeMl = tankMl ? layerVolumeMl / n : 0;
+  let exchangeSum = 0;
+
   for (let i = 0; i < n; i++) {
     const a = A[i];
     const c = C[i];
     const b = B[i];
-    // 反応速度 R = k(T) · C · A · (1 + κM) / (1 + βB)。A が尽きたら反応しない。
-    const r =
-      a > 0
-        ? (k * c * a * (1 + params.autocatalysis * M[i])) /
-          (1 + params.inhibitorStrength * b)
-        : 0;
+    const denom = 1 + params.inhibitorStrength * b;
+    const auto = 1 + params.autocatalysis * M[i];
+    let r: number;
+    if (useClasses && classMult && classOut && classes) {
+      // クラス別: R_j = k(T) · C · A_j · mult_j · (1 + κM) / (1 + βB)、R = ΣR_j
+      const base = (k * c * auto) / denom;
+      r = 0;
+      let aSum = 0;
+      for (let j = 0; j < classes.fields.length; j++) {
+        const aj = classes.fields[j].data[i];
+        const rj = aj > 0 ? base * classMult[j] * aj : 0;
+        r += rj;
+        const dAj = rj * dt;
+        const next = aj - dAj > 0 ? aj - dAj : 0;
+        classOut[j][i] = next;
+        aSum += next;
+      }
+      aOut[i] = aSum;
+    } else {
+      // 反応速度 R = k(T) · C · A · (1 + κM) / (1 + βB)。A が尽きたら反応しない。
+      r = a > 0 ? (k * c * a * auto) / denom : 0;
+      const dA = r * dt;
+      aOut[i] = a - dA > 0 ? a - dA : 0;
+    }
     const dA = r * dt;
-    aOut[i] = a - dA > 0 ? a - dA : 0;
     mOut[i] = M[i] + params.silverYield * dA;
+    exchangeSum += cBulk - c;
     const cNext =
       c +
       (params.developerDiffusionMm2PerSec * lapCData[i] * invDx2 -
@@ -247,15 +401,34 @@ function substep(
     bOut[i] = bNext > 0 ? bNext : 0;
   }
 
-  return {
+  // バルク濃度の更新: 層が交換で得た量だけバルクが失う（質量収支）
+  let bulkOut = cBulk;
+  if (tankMl) {
+    const moved = cellVolumeMl * q * exchangeSum * dt; // 層が得た主薬量（濃度×体積）
+    bulkOut = cBulk - moved / tankMl;
+    if (bulkOut < 0) bulkOut = 0;
+  }
+
+  const next: DevelopmentState = {
     unreactedHalide: cloneField(state.unreactedHalide, aOut),
     metallicSilver: cloneField(state.metallicSilver, mOut),
     developerConcentration: cloneField(state.developerConcentration, cOut),
     inhibitorConcentration: cloneField(state.inhibitorConcentration, bOut),
-    bulkConcentration: state.bulkConcentration,
+    bulkConcentration: bulkOut,
     temperatureK: state.temperatureK,
     timeSec: state.timeSec + dt,
   };
+  if (useClasses && classOut && classes) {
+    next.halideClasses = {
+      representativePhotons: classes.representativePhotons,
+      fields: classes.fields.map((f, j) => cloneField(f, classOut[j])),
+    };
+  } else if (state.halideClasses) {
+    // クラス kinetics を使わない場合もクラス内訳は保持する（合計とずれる
+    // 可能性があるため、使う側は classKinetics 指定時のみ内訳を信用すること）
+    next.halideClasses = state.halideClasses;
+  }
+  return next;
 }
 
 /** 現像を dt だけ進める（安定性のため内部でサブステップに分割する） */

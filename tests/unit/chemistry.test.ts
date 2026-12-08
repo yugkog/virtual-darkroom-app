@@ -97,4 +97,94 @@ describe('stepDevelopment', () => {
     state = stepDevelopment(state, DEFAULT_DEVELOPMENT_PARAMETERS, 60);
     expect(total(state.metallicSilver.data)).toBe(0);
   });
+
+  it('クラス別 kinetics: 高光子数クラスほど速く現像され、合計が A と一致する', () => {
+    const latent = formLatentImage(
+      uniformField(8, 8, 0.5),
+      DEFAULT_GRAIN_POPULATION,
+      7,
+      { withClasses: true },
+    );
+    expect(latent.classes).toBeDefined();
+    // クラス内訳の合計が developableFraction に一致する
+    const classes = latent.classes!;
+    for (let i = 0; i < latent.developableFraction.data.length; i++) {
+      let sum = 0;
+      for (const f of classes.fractions) sum += f.data[i];
+      expect(sum).toBeCloseTo(latent.developableFraction.data[i], 5);
+    }
+    const params = {
+      ...DEFAULT_DEVELOPMENT_PARAMETERS,
+      classKinetics: {
+        thresholdPhotons: DEFAULT_GRAIN_POPULATION.thresholdPhotons,
+        rateExponent: 1.0,
+        fogRateMultiplier: 0.5,
+      },
+    };
+    let state = createDevelopmentState(latent, 293.15);
+    state = stepDevelopment(state, params, 30);
+    // 合計 A はクラス合計と一致し続ける
+    const aTotal = total(state.unreactedHalide.data);
+    let classTotal = 0;
+    for (const f of state.halideClasses!.fields) classTotal += total(f.data);
+    expect(classTotal).toBeCloseTo(aTotal, 4);
+    // 最も遅いクラス（最低光子数）は最も速いクラスより多く残っている（割合として）
+    const fields = state.halideClasses!.fields;
+    const initial = latent.classes!.fractions;
+    const remainSlow =
+      total(fields[0].data) / Math.max(1e-9, total(initial[0].data));
+    const lastIdx = fields.length - 1;
+    const remainFast =
+      total(fields[lastIdx].data) /
+      Math.max(1e-9, total(initial[lastIdx].data));
+    expect(remainSlow).toBeGreaterThan(remainFast);
+  });
+
+  it('クラス別 kinetics の指数 0 は単一速度モデルと一致する', () => {
+    const latent = formLatentImage(
+      uniformField(8, 8, 0.5),
+      DEFAULT_GRAIN_POPULATION,
+      7,
+      { withClasses: true },
+    );
+    const withClasses = stepDevelopment(
+      createDevelopmentState(latent, 293.15),
+      {
+        ...DEFAULT_DEVELOPMENT_PARAMETERS,
+        classKinetics: {
+          thresholdPhotons: DEFAULT_GRAIN_POPULATION.thresholdPhotons,
+          rateExponent: 0,
+          fogRateMultiplier: 1,
+        },
+      },
+      30,
+    );
+    const plain = stepDevelopment(
+      createDevelopmentState(latent, 293.15),
+      DEFAULT_DEVELOPMENT_PARAMETERS,
+      30,
+    );
+    expect(total(withClasses.metallicSilver.data)).toBeCloseTo(
+      total(plain.metallicSilver.data),
+      3,
+    );
+  });
+
+  it('バルク枯渇: 有限の液量では C_bulk が減少し、大容量ではほぼ一定', () => {
+    const paramsSmall = { ...DEFAULT_DEVELOPMENT_PARAMETERS, tankVolumeMl: 30 };
+    let small = makeState(0.8);
+    for (let i = 0; i < 20; i++) small = stepDevelopment(small, paramsSmall, 5);
+    expect(small.bulkConcentration).toBeLessThan(1);
+    expect(small.bulkConcentration).toBeGreaterThanOrEqual(0);
+
+    const paramsLarge = { ...DEFAULT_DEVELOPMENT_PARAMETERS, tankVolumeMl: 1e9 };
+    let large = makeState(0.8);
+    for (let i = 0; i < 20; i++) large = stepDevelopment(large, paramsLarge, 5);
+    expect(large.bulkConcentration).toBeGreaterThan(0.999);
+
+    // 液量が小さいほど現像は遅くなる（主薬の補給が枯れるため）
+    expect(total(small.metallicSilver.data)).toBeLessThan(
+      total(large.metallicSilver.data),
+    );
+  });
 });

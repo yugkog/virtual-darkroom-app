@@ -13,11 +13,11 @@ import {
  * 特性曲線をシミュレーションし、デジタイズ済み実測データ
  * （D-76, 20℃, Large Tank, 6/8/10/12 分 × 61 点 = 244 点）と比べる。
  *
- * 現行モデルでは残差がデジタイズ誤差（±0.03）を大きく上回るため、
+ * 現行モデルでは残差がデジタイズ誤差（±0.03）をなお上回るため、
  * 精度分類は Calibrated とせず Experimental のままである
  * （research/calibration/f4017-calibration-report.md）。
  * このテストは「記録された一致水準が再現すること」の回帰ガードであり、
- * 閾値は現行の実測一致（RMSE 0.156 / 最大誤差 0.359）に余裕を持たせた値。
+ * 閾値は現行の実測一致（RMSE 0.095 / 最大誤差 0.256）に余裕を持たせた値。
  * モデルを改訂したら閾値とレコードの両方を見直すこと。
  */
 const CSV = join(
@@ -54,7 +54,16 @@ describe('F-4017 特性曲線との照合（TRI-X 400 + D-76 / 20℃ / Large Tan
     logEs,
     timesMin.map((m) => m * 60),
     293.15,
-    { sensitivitySigma: cal.sensitivitySigma, fogFraction: cal.fogFraction },
+    {
+      sensitivitySigma: cal.sensitivitySigma,
+      fogFraction: cal.fogFraction,
+      classKinetics: cal.parameters.classKinetics
+        ? {
+            rateExponent: cal.parameters.classKinetics.rateExponent,
+            fogRateMultiplier: cal.parameters.classKinetics.fogRateMultiplier,
+          }
+        : undefined,
+    },
   );
 
   function errors(): { rmse: number; maxAbs: number; perCurve: Map<number, number> } {
@@ -89,14 +98,14 @@ describe('F-4017 特性曲線との照合（TRI-X 400 + D-76 / 20℃ / Large Tan
     const { rmse, maxAbs } = errors();
     // レコードに記録した指標と大きくずれていないこと
     expect(Math.abs(rmse - cal.fit.rmse)).toBeLessThan(0.02);
-    expect(rmse).toBeLessThanOrEqual(0.17);
-    expect(maxAbs).toBeLessThanOrEqual(0.4);
+    expect(rmse).toBeLessThanOrEqual(0.11);
+    expect(maxAbs).toBeLessThanOrEqual(0.3);
   });
 
   it('各現像時間の曲線が大きく外れていない', () => {
     const { perCurve } = errors();
     for (const tMin of timesMin) {
-      expect(perCurve.get(tMin)).toBeLessThanOrEqual(0.22);
+      expect(perCurve.get(tMin)).toBeLessThanOrEqual(0.16);
     }
   });
 

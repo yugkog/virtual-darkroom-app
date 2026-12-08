@@ -51,12 +51,75 @@ export const DEFAULT_GRAIN_POPULATION: GrainPopulation = {
  */
 export const PHOTONS_PER_UNIT_EXPOSURE = 12;
 
+/**
+ * 潜像の光子数クラス構造（Phase 1 改訂: クラス別 kinetics 用）。
+ *
+ * 現像可能粒子を「吸収光子数 k」の区間ごとに分けた部分集団。
+ * 実 emulsion では吸収光子数が多い粒子ほど潜像核が大きく、現像の
+ * 誘導期が短く速度も速い（James の潜像理論）。単一の現像可能割合に
+ * 潰すとこの違いが表せず、F-4017 実測の時間発展の形（中露光部の
+ * 時間成長が最も速い）が再現できないことが校正で分かったため、
+ * クラス構造を保持する。fractions の合計は developableFraction に一致する。
+ */
+export interface LatentClasses {
+  /** 各クラスの代表光子数（区間の下限。0 はカブリクラスを表す） */
+  representativePhotons: number[];
+  /** クラスごとの現像可能粒子の割合フィールド */
+  fractions: ScalarField[];
+}
+
 /** 潜像の状態: 各位置における現像可能粒子の割合 [0,1] */
 export interface LatentImage {
   /** 現像可能粒子の割合フィールド */
   developableFraction: ScalarField;
+  /** 光子数クラス別の内訳（任意。合計は developableFraction に一致） */
+  classes?: LatentClasses;
   population: GrainPopulation;
   seed: RandomSeed;
+}
+
+/**
+ * 光子数クラスの区間 [lo, hi) を閾値 n から生成する。
+ * 区間幅は 1, 1, 2, 3, 5, 8, 13, 21 と広げ、最後は [58, ∞) の尾部。
+ * 代表光子数は区間の下限とする（速度の単調性を保つ保守的な選択）。
+ */
+export function latentClassBoundaries(
+  thresholdPhotons: number,
+): { lo: number; hi: number; representative: number }[] {
+  const widths = [1, 1, 2, 3, 5, 8, 13, 21];
+  const out: { lo: number; hi: number; representative: number }[] = [];
+  let lo = thresholdPhotons;
+  for (const w of widths) {
+    out.push({ lo, hi: lo + w, representative: lo });
+    lo += w;
+  }
+  out.push({ lo, hi: Infinity, representative: lo });
+  return out;
+}
+
+/**
+ * 平均吸収光子数 λ に対する各光子数クラスの確率。
+ * ポアソン pmf の漸化式（p_{k+1} = p_k · λ/(k+1)）で一括に求める。
+ * 戻り値の合計は P(N ≥ n) に一致する。
+ */
+export function poissonClassProbabilities(
+  lambda: number,
+  boundaries: { lo: number; hi: number }[],
+): number[] {
+  const out = new Array<number>(boundaries.length).fill(0);
+  if (lambda <= 0) return out;
+  const last = boundaries.length - 1;
+  // 尾部クラスは生存関数で直接求める
+  out[last] = poissonAtLeast(lambda, boundaries[last].lo);
+  // それ以外のクラスは pmf の漸化式（p_k = p_{k-1} · λ/k）で積算する
+  let pmf = Math.exp(-lambda); // P(N = 0)
+  let bi = 0;
+  for (let k = 0; k < boundaries[last].lo; k++) {
+    if (k > 0) pmf *= lambda / k;
+    while (bi < last && k >= boundaries[bi].hi) bi++;
+    if (k >= boundaries[0].lo) out[bi] += pmf;
+  }
+  return out;
 }
 
 /** 決定的シード付き擬似乱数（mulberry32） */
@@ -90,11 +153,16 @@ export function formLatentImage(
   exposure: ScalarField,
   population: GrainPopulation,
   seed: RandomSeed,
+  options: { withClasses?: boolean } = {},
 ): LatentImage {
   const { width, height, pixelSizeMm, data } = exposure;
   const out = new Float32Array(data.length);
   const rng = mulberry32(seed);
   const n = population.thresholdPhotons;
+  const boundaries = options.withClasses ? latentClassBoundaries(n) : null;
+  const classData: Float32Array[] | null = boundaries
+    ? boundaries.map(() => new Float32Array(data.length))
+    : null;
   for (let i = 0; i < data.length; i++) {
     const lambda = Math.max(0, data[i]) * PHOTONS_PER_UNIT_EXPOSURE;
     const p = poissonAtLeast(lambda, n);
@@ -102,10 +170,25 @@ export function formLatentImage(
     const jitter = 1 + (rng() * 2 - 1) * 0.03;
     const v = p * jitter;
     out[i] = v < 0 ? 0 : v > 1 ? 1 : v;
+    if (boundaries && classData) {
+      // クラス内訳にも同じ jitter を掛け、合計が developableFraction に一致させる
+      const probs = poissonClassProbabilities(lambda, boundaries);
+      for (let j = 0; j < boundaries.length; j++) {
+        const cv = probs[j] * jitter;
+        classData[j][i] = cv < 0 ? 0 : cv > 1 ? 1 : cv;
+      }
+    }
   }
-  return {
+  const latent: LatentImage = {
     developableFraction: { width, height, pixelSizeMm, data: out },
     population,
     seed,
   };
+  if (boundaries && classData) {
+    latent.classes = {
+      representativePhotons: boundaries.map((b) => b.representative),
+      fractions: classData.map((d) => ({ width, height, pixelSizeMm, data: d })),
+    };
+  }
+  return latent;
 }

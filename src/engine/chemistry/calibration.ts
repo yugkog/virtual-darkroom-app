@@ -16,16 +16,21 @@
  *   移せるのは現像側パラメータと濃度校正関数の係数だけである。
  * - 校正されていない条件（他の現像液・希釈・温度・タンク方式）へこの
  *   パラメータを流用する場合は精度分類を Approximation に落とすこと。
- * - 本レシピのフィットは物理的に妥当なパラメータ範囲では RMSE 0.156 に
- *   留まり、デジタイズ誤差（±0.03）の約 5 倍の残差が残る。制約なしでは
- *   RMSE 0.088 まで下がるが、カブリ割合 21% など非現実的な値が必要で
- *   採用しなかった。よって精度分類は Calibrated とせず Experimental の
- *   ままとする。分析とモデル修正案は
+ * - 初回フィット（単一速度モデル）では RMSE 0.156 に留まった。Phase 1
+ *   改訂で光子数クラス別 kinetics と被覆力の進行度依存を導入し、
+ *   RMSE 0.095 / 最大誤差 0.256 まで改善したが、なおデジタイズ誤差
+ *   （±0.03）の約 3 倍の残差が残る。よって精度分類は Calibrated とせず
+ *   Experimental のままとする。分析と経緯は
  *   research/calibration/f4017-calibration-report.md に記録した。
  */
 import type { AccuracyClass } from '../types';
 import type { LatentImage } from '../latent-image';
-import { DEFAULT_GRAIN_POPULATION, poissonAtLeast } from '../latent-image';
+import {
+  DEFAULT_GRAIN_POPULATION,
+  latentClassBoundaries,
+  poissonAtLeast,
+  poissonClassProbabilities,
+} from '../latent-image';
 import type { SilverDensityCalibration } from '../densitometry';
 import { densityFromSilver } from '../densitometry';
 import type { DevelopmentParameters } from './index';
@@ -84,6 +89,16 @@ export interface CharacteristicCurveOptions {
    * 露光由来の潜像だけでは再現できないため、独立の部分集団として扱う。
    */
   fogFraction?: number;
+  /**
+   * 光子数クラス別 kinetics（Phase 1 改訂の修正案1）。
+   * 指定すると、現像可能粒子を吸収光子数のクラスに分け、クラスごとに
+   * 異なる速度倍率で現像する。rateExponent は速度倍率の指数、
+   * fogRateMultiplier はカブリクラスの速度倍率（絶対値）。
+   */
+  classKinetics?: {
+    rateExponent: number;
+    fogRateMultiplier: number;
+  };
 }
 
 /** 対数正規分布の分位点（感度分布の平均化用、平均 1 に正規化） */
@@ -134,6 +149,41 @@ export function developableFractionForLogExposure(
 }
 
 /**
+ * 露光量に対するクラス別現像可能粒子の割合。
+ * 戻り値は光子数クラス（latentClassBoundaries の区間）の割合の後に
+ * カブリクラスを付けた配列。合計は developableFractionForLogExposure に一致する。
+ * 感度分布は分位点で平均化する。
+ */
+export function developableClassFractionsForLogExposure(
+  logE: number,
+  photonsPerLuxSec: number,
+  thresholdPhotons: number,
+  options: CharacteristicCurveOptions = {},
+): number[] {
+  const lambda = Math.pow(10, logE) * photonsPerLuxSec;
+  const boundaries = latentClassBoundaries(thresholdPhotons);
+  const sigma = options.sensitivitySigma ?? 0;
+  const acc = new Array<number>(boundaries.length).fill(0);
+  if (sigma > 0) {
+    let wSum = 0;
+    for (const q of LOGNORMAL_QUANTILES) {
+      const s = Math.exp(sigma * q.z - (sigma * sigma) / 2);
+      const probs = poissonClassProbabilities(lambda * s, boundaries);
+      for (let j = 0; j < boundaries.length; j++) acc[j] += q.w * probs[j];
+      wSum += q.w;
+    }
+    for (let j = 0; j < boundaries.length; j++) acc[j] /= wSum;
+  } else {
+    const probs = poissonClassProbabilities(lambda, boundaries);
+    for (let j = 0; j < boundaries.length; j++) acc[j] = probs[j];
+  }
+  const fog = options.fogFraction ?? 0;
+  const out = acc.map((v) => (1 - fog) * v);
+  out.push(fog);
+  return out;
+}
+
+/**
  * 均一露光フィールドに対する特性曲線シミュレーション。
  *
  * 全露光量を 1 つの横長フィールド（幅 = 露光量の数、高さ = 1）に並べ、
@@ -179,9 +229,41 @@ export function simulateCharacteristicCurves(
     population: { ...DEFAULT_GRAIN_POPULATION, thresholdPhotons },
     seed: 0,
   };
+  // クラス別 kinetics: 潜像にクラス内訳を持たせ、パラメータにも伝える
+  const simParams: DevelopmentParameters = { ...params };
+  if (options.classKinetics) {
+    const boundaries = latentClassBoundaries(thresholdPhotons);
+    const classCount = boundaries.length + 1; // + カブリクラス
+    const classData: Float32Array[] = Array.from({ length: classCount }, () =>
+      new Float32Array(width),
+    );
+    for (let i = 0; i < width; i++) {
+      const cf = developableClassFractionsForLogExposure(
+        logExposures[i],
+        photonsPerLuxSec,
+        thresholdPhotons,
+        options,
+      );
+      for (let j = 0; j < classCount; j++) classData[j][i] = cf[j];
+    }
+    latent.classes = {
+      representativePhotons: [...boundaries.map((b) => b.representative), 0],
+      fractions: classData.map((d) => ({
+        width,
+        height: 1,
+        pixelSizeMm: 0.01,
+        data: d,
+      })),
+    };
+    simParams.classKinetics = {
+      thresholdPhotons,
+      rateExponent: options.classKinetics.rateExponent,
+      fogRateMultiplier: options.classKinetics.fogRateMultiplier,
+    };
+  }
   // 均一フィールドでは拡散項は恒等的にゼロ。係数を 0 にして一括計算する。
   const uniformParams: DevelopmentParameters = {
-    ...params,
+    ...simParams,
     developerDiffusionMm2PerSec: 0,
     inhibitorDiffusionMm2PerSec: 0,
   };
@@ -203,7 +285,11 @@ export function simulateCharacteristicCurves(
     state = stepDevelopment(state, p, stepSec);
     const elapsed = t + stepSec;
     if (wanted.has(elapsed)) {
-      const density = densityFromSilver(state.metallicSilver, silverDensity);
+      const density = densityFromSilver(
+        state.metallicSilver,
+        silverDensity,
+        latent.developableFraction,
+      );
       result.set(elapsed, density.data);
     }
   }
@@ -217,28 +303,37 @@ export function simulateCharacteristicCurves(
 export const TRIX400_D76_LARGETANK_CALIBRATION: DevelopmentCalibration = {
   recipeId: 'trix400-d76-largetank-20c',
   parameters: {
-    k0: 0.000794,
+    k0: 0.0004569,
     activationEnergyJPerMol: 50000,
     referenceTemperatureK: 293.15,
-    inhibitorStrength: 2.25,
-    autocatalysis: 5.0,
+    inhibitorStrength: 5.025,
+    autocatalysis: 1.6,
     silverYield: 1.0,
-    developerConsumption: 0.04,
-    inhibitorGeneration: 0.305,
-    inhibitorDecay: 0.00186,
+    developerConsumption: 0.4975,
+    inhibitorGeneration: 0.485,
+    inhibitorDecay: 0.009761,
     developerDiffusionMm2PerSec: 0.002,
     inhibitorDiffusionMm2PerSec: 0.001,
-    exchangeRatePerSec: 0.0000632,
+    exchangeRatePerSec: 0.007402,
+    classKinetics: {
+      thresholdPhotons: 4,
+      rateExponent: 0.58,
+      fogRateMultiplier: 1.0,
+    },
   },
-  silverDensity: { basePlusFog: 0.199, coveringPower: 3.0 },
-  photonsPerLuxSec: 399,
+  silverDensity: {
+    basePlusFog: 0.199,
+    coveringPower: 2.75,
+    coveringPowerProgressGain: 0.0375,
+  },
+  photonsPerLuxSec: 1150.7,
   thresholdPhotons: 4,
-  sensitivitySigma: 1.29,
+  sensitivitySigma: 1.5,
   fogFraction: 0.06,
-  fit: { points: 244, rmse: 0.156, maxAbsError: 0.359 },
+  fit: { points: 244, rmse: 0.0951, maxAbsError: 0.2559 },
   accuracy: 'Experimental',
   conditions:
-    'TRI-X 400 + D-76 原液 / Large Tank / 20℃ / 間欠撹拌 60 秒間隔（モデル上の有効混合）。F-4017 実測特性曲線へのフィット済みパラメータだが、残差（RMSE 0.156）がデジタイズ誤差を大きく上回るため Calibrated とはしない。温度依存（Ea）と拡散係数は未校正。',
+    'TRI-X 400 + D-76 原液 / Large Tank / 20℃ / 間欠撹拌 60 秒間隔（モデル上の有効混合）。F-4017 実測特性曲線へのフィット済みパラメータ（光子数クラス別 kinetics 導入後の再フィット）だが、残差（RMSE 0.095）がデジタイズ誤差（±0.03）の約 3 倍あり Calibrated とはしない。basePlusFog・σ・カブリ割合・主薬消費 α は制約範囲の上限に張り付いており、なお構造的な不一致が残る。温度依存（Ea）と拡散係数は未校正。',
   source:
-    'Kodak F-4017 (February 2016) 特性曲線のデジタイズデータ research/digitized-data/f4017-trix400-d76-largetank-20c.csv（244 点）に対するフィット。手順と分析: research/calibration/f4017-calibration-report.md',
+    'Kodak F-4017 (February 2016) 特性曲線のデジタイズデータ research/digitized-data/f4017-trix400-d76-largetank-20c.csv（244 点）に対するフィット（fit-f4017-v2b.ts）。手順と分析: research/calibration/f4017-calibration-report.md',
 };

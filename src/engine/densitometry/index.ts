@@ -39,6 +39,13 @@ export interface SilverDensityCalibration {
   basePlusFog: number;
   /** 銀量に対する濃度の応答係数（校正で決定する） */
   coveringPower: number;
+  /**
+   * 被覆力の現像進行度依存（任意、Phase 1 改訂の候補3）。
+   * 現像銀の形態（フィラメント化）で被覆力が変わることを、
+   * 有効被覆力 = coveringPower · (1 + gain · (M / A0)) として表す。
+   * A0 は初期の現像可能銀塩量。未指定（0）なら従来の線形換算。
+   */
+  coveringPowerProgressGain?: number;
 }
 
 /**
@@ -50,15 +57,31 @@ export const DEFAULT_SILVER_DENSITY_CALIBRATION: SilverDensityCalibration = {
   coveringPower: 1.2,
 };
 
-/** 現像銀量フィールドから光学濃度フィールドを求める: D = basePlusFog + coveringPower · M */
+/**
+ * 現像銀量フィールドから光学濃度フィールドを求める: D = basePlusFog + coveringPower · M。
+ * initialHalide（初期の現像可能銀塩量 A0）を与え、coveringPowerProgressGain が
+ * 設定されている場合は、有効被覆力を現像進行度 M/A0 で補正する。
+ */
 export function densityFromSilver(
   silver: ScalarField,
   calibration: SilverDensityCalibration,
+  initialHalide?: ScalarField,
 ): ScalarField {
   const out = new Float32Array(silver.data.length);
   const { basePlusFog, coveringPower } = calibration;
+  const gain = calibration.coveringPowerProgressGain ?? 0;
   for (let i = 0; i < silver.data.length; i++) {
-    const d = basePlusFog + coveringPower * silver.data[i];
+    let cp = coveringPower;
+    if (gain !== 0 && initialHalide) {
+      const a0 = initialHalide.data[i];
+      if (a0 > 1e-9) {
+        let progress = silver.data[i] / a0;
+        if (progress > 1) progress = 1;
+        if (progress < 0) progress = 0;
+        cp = coveringPower * (1 + gain * progress);
+      }
+    }
+    const d = basePlusFog + cp * silver.data[i];
     out[i] = d > basePlusFog ? d : basePlusFog;
   }
   return {

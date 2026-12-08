@@ -155,7 +155,7 @@ export function ExposureBench() {
       pixelSizeMm: sourceField.pixelSizeMm,
       data: Float32Array.from(sourceField.data, (v) => v * gain),
     };
-    setLatent(formLatentImage(exposure, DEFAULT_GRAIN_POPULATION, seed));
+    setLatent(formLatentImage(exposure, DEFAULT_GRAIN_POPULATION, seed, { withClasses: true }));
   }, [sourceField, setLatent, ev, seed]);
 
   return (
