@@ -6,9 +6,20 @@ import {
   LATENT_IMAGE_MODEL_INFO,
   formLatentImage,
 } from '../../engine/latent-image';
+import { RAW_MODEL_INFO, decodeDngDownscaled } from '../../engine/raw';
+import type { MosaicStats, RawMetadata } from '../../engine/raw';
 import { useSession } from '../../app/session';
 import { FieldCanvas, clamp01 } from '../FieldCanvas';
 import type { FieldMapper } from '../FieldCanvas';
+
+/** DNG 読み込み時に表示する情報 */
+interface RawLoadInfo {
+  metadata: RawMetadata;
+  stats: MosaicStats;
+  /** デコード後のグリッド寸法（縮小後） */
+  gridWidth: number;
+  gridHeight: number;
+}
 
 /** 画像の長辺の上限 [px]（縮小グリッド） */
 const MAX_EDGE_PX = 256;
@@ -45,6 +56,34 @@ async function loadLuminanceField(file: File): Promise<ScalarField> {
   return { width, height, pixelSizeMm: FRAME_WIDTH_MM / width, data };
 }
 
+/**
+ * DNG ファイル → 線形輝度フィールド。
+ * 自前デコーダでシーンリニア RGB（linear sRGB）を得て、Rec.709 係数で
+ * 輝度化する。sRGB への線形化は行わない（入力自体が線形のため）。
+ * 色変換行列の都合で小さな負値が出ることがあるため 0 でクランプする。
+ */
+function loadDngField(
+  buffer: ArrayBuffer,
+): { field: ScalarField; info: RawLoadInfo } {
+  const { image, stats } = decodeDngDownscaled(buffer, MAX_EDGE_PX);
+  const { width, height, data } = image;
+  const lum = new Float32Array(width * height);
+  for (let i = 0; i < lum.length; i++) {
+    const o = i * 3;
+    const y = 0.2126 * data[o] + 0.7152 * data[o + 1] + 0.0722 * data[o + 2];
+    lum[i] = y < 0 ? 0 : y;
+  }
+  return {
+    field: { width, height, pixelSizeMm: FRAME_WIDTH_MM / width, data: lum },
+    info: { metadata: image.metadata, stats, gridWidth: width, gridHeight: height },
+  };
+}
+
+function formatShutter(sec: number): string {
+  if (sec < 1) return `1/${Math.round(1 / sec)} s`;
+  return `${sec} s`;
+}
+
 /** 読み込み画像のプレビュー（見やすさのため √ 表示。本データは線形値） */
 const sourceMapper: FieldMapper = (v) => {
   const g = Math.round(255 * Math.sqrt(clamp01(v)));
@@ -67,6 +106,7 @@ export function ExposureBench() {
   const [seed, setSeed] = useState(12345);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [rawInfo, setRawInfo] = useState<RawLoadInfo | null>(null);
 
   const onFile = useCallback(
     async (e: ChangeEvent<HTMLInputElement>) => {
@@ -75,10 +115,23 @@ export function ExposureBench() {
       setError(null);
       setLoading(true);
       try {
-        const field = await loadLuminanceField(file);
-        session.setSource(file.name, field);
-      } catch {
-        setError('画像の読み込みに失敗しました。JPEG / PNG ファイルを選んでください。');
+        if (/\.dng$/i.test(file.name)) {
+          const buffer = await file.arrayBuffer();
+          const { field, info } = loadDngField(buffer);
+          setRawInfo(info);
+          session.setSource(file.name, field);
+        } else {
+          const field = await loadLuminanceField(file);
+          setRawInfo(null);
+          session.setSource(file.name, field);
+        }
+      } catch (err) {
+        setRawInfo(null);
+        setError(
+          err instanceof Error
+            ? `読み込みに失敗しました: ${err.message}`
+            : '画像の読み込みに失敗しました。JPEG / PNG / DNG ファイルを選んでください。',
+        );
       } finally {
         setLoading(false);
       }
@@ -111,23 +164,58 @@ export function ExposureBench() {
 
       <p className="room-description">
         画像ファイルを読み込み、線形輝度フィールドとして仮想フィルムに露光します。
-        対応形式は JPEG / PNG です。
-        <strong>DNG（RAW）は未対応です</strong>（LibRaw によるデコードを検証中のため）。
+        対応形式は JPEG / PNG / DNG（RAW）です。DNG は端末内で自前デコーダにより
+        シーンリニアへ変換します（サーバーへは送信しません）。対応する DNG は
+        無圧縮ベイヤー形式のみで、圧縮 DNG は読み込めません。
       </p>
 
       <div className="bench-controls">
         <div className="control-row">
-          <label htmlFor="exposure-file">画像ファイル（JPEG / PNG）</label>
+          <label htmlFor="exposure-file">画像ファイル（JPEG / PNG / DNG）</label>
           <input
             id="exposure-file"
             type="file"
-            accept="image/jpeg,image/png"
+            accept="image/jpeg,image/png,.dng"
             onChange={onFile}
           />
           {loading && <span className="control-note">読み込み中…</span>}
           {sourceName && <span className="control-note">{sourceName}</span>}
         </div>
         {error && <p className="control-error">{error}</p>}
+
+        {rawInfo && (
+          <div className="control-row">
+            <span className="control-note">
+              DNG: {[rawInfo.metadata.make, rawInfo.metadata.model]
+                .filter(Boolean)
+                .join(' ')}
+              {rawInfo.metadata.iso != null && ` / ISO ${rawInfo.metadata.iso}`}
+              {rawInfo.metadata.exposureTimeSec != null &&
+                ` / ${formatShutter(rawInfo.metadata.exposureTimeSec)}`}
+              {rawInfo.metadata.fNumber != null &&
+                ` / F${rawInfo.metadata.fNumber}`}
+              {rawInfo.metadata.focalLengthMm != null &&
+                ` / ${rawInfo.metadata.focalLengthMm} mm`}
+              {` / CFA ${rawInfo.metadata.cfaPattern ?? '—'}`}
+              {` / Black ${rawInfo.metadata.blackLevel ?? '—'} / White ${rawInfo.metadata.whiteLevel ?? '—'}`}
+              {` / 飽和 ${(rawInfo.stats.saturatedFraction * 100).toFixed(2)} %`}
+            </span>
+            <span className="accuracy-badge">
+              精度分類: {RAW_MODEL_INFO.accuracy}（DNG デコード v{RAW_MODEL_INFO.version}）
+            </span>
+          </div>
+        )}
+        {rawInfo && (
+          <p className="control-note">
+            デコード前提: ガンマ補正・トーンマッピング・自動輝度調整は行わず、
+            リニア値をそのまま使います。絶対露光量は未校正のため
+            <strong>相対露光量</strong>として扱います。デモザイクは双一次補間、
+            縮小は線形値の矩形平均です。
+            色変換: {rawInfo.metadata.colorConversion ?? '—'}。
+            {rawInfo.metadata.opcodeListsPresent &&
+              'OpcodeList（レンズ補正等の GainMap）は未適用です。'}
+          </p>
+        )}
 
         <div className="control-row">
           <label htmlFor="exposure-ev">露光量 {ev.toFixed(1)} EV（stops）</label>

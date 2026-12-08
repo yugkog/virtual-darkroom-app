@@ -32,3 +32,6 @@ coverage/
 research/digitized-data/*.tif
 research/digitized-data/*.dng
 *.dng
+
+# real camera samples (the user's own photographs — never commit)
+samples/

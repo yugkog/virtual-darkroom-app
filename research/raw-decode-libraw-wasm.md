@@ -200,6 +200,45 @@ README の冒頭で作者自身が後継ライブラリ **FlashRaw**（Rust 製 
 
 ---
 
+## 8. 追記（2026-12-09）: 実 DNG 入手と自前デコーダの採用・検証
+
+本人の優先指示により DNG 対応を前倒しで実装した。本書の候補C（自前 DNG パーサ）を主経路に採用し、`src/engine/raw/dng.ts` として実装した。LibRaw-Wasm を主経路にしなかった理由は次の2点で、いずれも本書の指摘に沿う。
+
+1. **Cross-Origin Isolation**: LibRaw-Wasm の WASM は `USE_PTHREADS=1` ビルドで、初期化に SharedArrayBuffer が必要になる。公開先の GitHub Pages では COOP/COEP ヘッダを設定できないため、その環境では起動できない見通し。自前デコーダは通常の TypeScript で、隔離なしで動作する。
+2. **配布経路**: WASM バイナリ（約1.4MB）は本プロジェクトの GitHub 連携 push（テキスト前提）では扱えず、dist にバンドルしても gh-pages へ配置できない。自前デコーダはバイナリを含まない。あわせて、LGPL/CDDL のバイナリ配布条件の判断も DNG 経路については不要になった。
+
+### 8.1 実サンプルの実測（残課題 6.1 の一部消化）
+
+対象: `samples/20261205_155158.DNG`（本人の Xperia、Sony XQ-DE44、2026-12-05 撮影。リポジトリには含めない）。
+
+| 項目 | 実測値 |
+|---|---|
+| 寸法 / 形式 | 4000×3000、BitsPerSample 16（実データは 10bit 域）、Compression=1（無圧縮）、ストリップ格納（1行/ストリップ、全3000本） |
+| CFA | RGGB（CFAPattern [0,1,1,2] + CFAPlaneColor [0,1,2]） |
+| Black Level | BlackLevelRepeatDim [2,2]、値は全位置 0（チャンネル別だが全て 0） |
+| White Level | 1023（スカラー）。タグ値と生データの最大値が一致 |
+| 色タグ | ColorMatrix1（D65）/ ColorMatrix2（StdA）、ForwardMatrix1/2、AsShotNeutral [0.5676, 1, 0.5926] あり |
+| OpcodeList | OpcodeList2 / OpcodeList3 あり（GainMap 等を含むとみられる）。自前デコーダは**適用しない**（存在のみ記録） |
+| 撮影情報 | ISO 200、1/30 s、F1.9、焦点距離 6.08 mm、露出補正 -1.33 EV |
+| モザイク統計（生値） | R: min 0 / max 1023 / mean 29.01、G1: mean 37.44、G2: mean 37.33、B: min 0 / max 1023 / mean 36.07 |
+| 飽和率 | 生値 ≥1023 の画素は全体の 0.489% |
+| デコード出力（256×192 縮小、WB＋ForwardMatrix1→XYZ(D50)→Bradford→linear sRGB 後） | チャンネル平均 R 0.0514 / G 0.0224 / B 0.0782。最小値は行列変換由来の小さな負値（G で -0.497）、最大値は WB ゲインで 1 を超える（B で 2.71）。輝度化時は負値を 0 にクランプ |
+| デコード時間 | 縮小デコード（統計込み）Node 上で約 2.0〜4.1 秒（Vitest 実行時計測） |
+
+モザイク統計は Python による独立集計と TypeScript 実装の両方で一致を確認した（`tests/integration/dng-sample.test.ts`、サンプルが無い環境ではスキップ）。合成 DNG による単体テスト（`tests/unit/dng.test.ts`）で、位置別 Black Level の適用・双一次デモザイク・圧縮 DNG の明示エラーを検証している。
+
+### 8.2 残課題の更新
+
+- 6.1-1（実 DNG のデコード可否）: **消化**（無圧縮ベイヤー DNG として成立）。
+- 6.1-2 / 3 / 4（Black / White / CFA の実値）: **消化**（上表。Black は全位置 0、White はタグ=実最大値で一致、CFA は RGGB）。
+- 6.1-5（リニア性の露光系列実測）: 未実施。実 DNG の露光系列が別途必要。
+- 6.1-6（OpcodeList）: 存在は確認。適用するか否かは未決定（現行は無視し、UI にその旨を表示）。
+- 6.1-7（端末性能）: 未実施。ブラウザ実機（Xperia Chrome）での動作確認も未実施で、公開 URL での確認が残る。
+- 圧縮 DNG（Lossless JPEG 等）は未対応で、読み込むと明示エラーになる。Xperia の他モードや他機種の DNG を扱う段階で再検討する。
+- DefaultCropSize（3984×2984、原点 (8,8)）は現行デコーダでは適用せず ActiveArea 全体を使う。切り抜きの扱いは未決定。
+
+---
+
 ## 7. 出典一覧
 
 - LibRaw-Wasm リポジトリ: https://github.com/ybouane/LibRaw-Wasm （clone 時 HEAD `909d3ff518958d4c28e64d0293be00fc3ab33685`）— `readme.md`、`package.json`、`index.js`、`worker.js`、`index.d.ts`、`libraw_wrapper.cpp`、`compileLibraw.sh`、`build.js`、`test/integration/decode.test.mjs`、`test/integration/make_lossy_dng.py`、`example-sony.ARW`、`test/integration/lossy.dng`
