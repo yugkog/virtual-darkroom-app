@@ -143,6 +143,119 @@ body {
   line-height: 1.7;
 }
 
+/* --- Phase 1 プロトタイプ用コントロール（最小限） --- */
+
+.bench-controls {
+  margin: 24px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 44em;
+}
+
+.control-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.control-row label,
+.control-label {
+  color: var(--text-dim);
+  min-width: 13em;
+}
+
+.control-row input[type='range'] {
+  flex: 1;
+  min-width: 160px;
+  accent-color: var(--accent);
+}
+
+.control-row input[type='number'] {
+  width: 7em;
+  background: var(--bg-raised);
+  border: 1px solid #333336;
+  color: var(--text);
+  padding: 5px 8px;
+  font-family: var(--font-numeric);
+  font-size: 13px;
+}
+
+.control-row input[type='file'] {
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.bench-button {
+  background: var(--bg-raised);
+  border: 1px solid #333336;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+.bench-button:hover:not(:disabled) {
+  background: #26262a;
+}
+
+.bench-button:disabled {
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+
+.bench-button.is-active {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+}
+
+.accuracy-badge {
+  font-size: 11px;
+  color: var(--text-dim);
+  border: 1px solid #333336;
+  padding: 4px 8px;
+  letter-spacing: 0.04em;
+}
+
+.control-note {
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.8;
+}
+
+.control-error {
+  margin: 0;
+  font-size: 13px;
+  color: #d08a7a;
+}
+
+.numeric {
+  font-family: var(--font-numeric);
+}
+
+.field-block {
+  margin: 28px 0 0;
+}
+
+.field-block h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-dim);
+  letter-spacing: 0.06em;
+}
+
+.field-canvas {
+  display: block;
+  max-width: min(640px, 100%);
+  width: 100%;
+  height: auto;
+  background: #000;
+}
+
 @media (max-width: 720px) {
   .app-body {
     flex-direction: column;

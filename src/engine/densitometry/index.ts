@@ -7,14 +7,19 @@
  * 求める校正関数を使用する。現像銀量と光学濃度の関係は単純な比例ではない。
  * H&D Curve は校正・検証専用であり、物理現像の後に重ねて適用してはならない。
  * 特性曲線を直接用いる経験的参照モデルは独立モジュールとして実装する。
+ *
+ * 実装メモ（Phase 1 プロトタイプ）:
+ *   D = basePlusFog + coveringPower · M
+ * という線形の校正関数形を使う。係数は未校正の候補値であり、
+ * 特定のフィルムの実測値ではない。
  */
 import type { ModelInfo, ScalarField } from '../types';
 
 export const DENSITOMETRY_MODEL_INFO: ModelInfo = {
   name: 'optical-density',
-  version: '0.0.0',
+  version: '0.1.0',
   accuracy: 'Approximation',
-  status: 'skeleton',
+  status: 'implemented-unverified',
   references: ['Kodak F-4017 (TRI-X 320/400), February 2016'],
 };
 
@@ -36,10 +41,30 @@ export interface SilverDensityCalibration {
   coveringPower: number;
 }
 
-/** 現像銀量フィールドから光学濃度フィールドを求める（未実装） */
+/**
+ * 既定の校正パラメータ。未校正の候補値であり、特定のフィルムの
+ * 実測値ではない。
+ */
+export const DEFAULT_SILVER_DENSITY_CALIBRATION: SilverDensityCalibration = {
+  basePlusFog: 0.15,
+  coveringPower: 1.2,
+};
+
+/** 現像銀量フィールドから光学濃度フィールドを求める: D = basePlusFog + coveringPower · M */
 export function densityFromSilver(
-  _silver: ScalarField,
-  _calibration: SilverDensityCalibration,
+  silver: ScalarField,
+  calibration: SilverDensityCalibration,
 ): ScalarField {
-  throw new Error('densityFromSilver: not implemented');
+  const out = new Float32Array(silver.data.length);
+  const { basePlusFog, coveringPower } = calibration;
+  for (let i = 0; i < silver.data.length; i++) {
+    const d = basePlusFog + coveringPower * silver.data[i];
+    out[i] = d > basePlusFog ? d : basePlusFog;
+  }
+  return {
+    width: silver.width,
+    height: silver.height,
+    pixelSizeMm: silver.pixelSizeMm,
+    data: out,
+  };
 }

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SessionProvider } from './app/session';
 import { FilmLibrary } from './darkroom/film-library';
 import { ExposureBench } from './darkroom/exposure';
 import { LoadingRoom } from './darkroom/loading';
@@ -31,38 +32,41 @@ export default function App() {
   const ActiveComponent = ROOMS.find((r) => r.id === activeRoom)?.component ?? FilmLibrary;
 
   return (
-    <div className="app">
-      <header className="app-header">
-        <h1>VIRTUAL DARKROOM</h1>
-        <p className="app-subtitle">物理ベース写真現像シミュレーター</p>
-      </header>
-      <div className="app-body">
-        <nav className="room-nav" aria-label="作業空間">
-          <ul>
-            {ROOMS.map((room) => (
-              <li key={room.id}>
-                <button
-                  type="button"
-                  className={room.id === activeRoom ? 'nav-item is-active' : 'nav-item'}
-                  aria-current={room.id === activeRoom ? 'page' : undefined}
-                  onClick={() => setActiveRoom(room.id)}
-                >
-                  {room.label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
-        <main className="room-main">
-          <ActiveComponent />
-        </main>
+    <SessionProvider>
+      <div className="app">
+        <header className="app-header">
+          <h1>VIRTUAL DARKROOM</h1>
+          <p className="app-subtitle">物理ベース写真現像シミュレーター</p>
+        </header>
+        <div className="app-body">
+          <nav className="room-nav" aria-label="作業空間">
+            <ul>
+              {ROOMS.map((room) => (
+                <li key={room.id}>
+                  <button
+                    type="button"
+                    className={room.id === activeRoom ? 'nav-item is-active' : 'nav-item'}
+                    aria-current={room.id === activeRoom ? 'page' : undefined}
+                    onClick={() => setActiveRoom(room.id)}
+                  >
+                    {room.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <main className="room-main">
+            <ActiveComponent />
+          </main>
+        </div>
+        <footer className="app-footer">
+          <p>
+            Phase 1 — 触れるプロトタイプ（Exposure Bench / Wet Bench / Light Table）。
+            物理モデルは近似・実験的モデルであり、表示される数値は
+            メーカー公表値または未校正の候補値です。他の空間はプレースホルダです。
+          </p>
+        </footer>
       </div>
-      <footer className="app-footer">
-        <p>
-          Phase 0 — スキャフォールド。物理モデルは未実装であり、表示される数値は
-          メーカー公表値または未校正の候補値です。
-        </p>
-      </footer>
-    </div>
+    </SessionProvider>
   );
 }
