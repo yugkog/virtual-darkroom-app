@@ -7,7 +7,7 @@ import {
   formLatentImage,
 } from '../../engine/latent-image';
 import { RAW_MODEL_INFO, decodeDngDownscaled } from '../../engine/raw';
-import type { MosaicStats, RawMetadata } from '../../engine/raw';
+import type { LinearImage, MosaicStats, RawMetadata } from '../../engine/raw';
 import { useSession } from '../../app/session';
 import { FieldCanvas, clamp01 } from '../FieldCanvas';
 import type { FieldMapper } from '../FieldCanvas';
@@ -64,7 +64,7 @@ async function loadLuminanceField(file: File): Promise<ScalarField> {
  */
 function loadDngField(
   buffer: ArrayBuffer,
-): { field: ScalarField; info: RawLoadInfo } {
+): { field: ScalarField; info: RawLoadInfo; linear: LinearImage } {
   const { image, stats } = decodeDngDownscaled(buffer, MAX_EDGE_PX);
   const { width, height, data } = image;
   const lum = new Float32Array(width * height);
@@ -76,6 +76,9 @@ function loadDngField(
   return {
     field: { width, height, pixelSizeMm: FRAME_WIDTH_MM / width, data: lum },
     info: { metadata: image.metadata, stats, gridWidth: width, gridHeight: height },
+    // デコード済みシーンリニア RGB は RAW 由来の物質としてセッションに
+    // 保持する（仕様書 2.2）。輝度フィールドだけにして捨てない。
+    linear: image,
   };
 }
 
@@ -117,9 +120,9 @@ export function ExposureBench() {
       try {
         if (/\.dng$/i.test(file.name)) {
           const buffer = await file.arrayBuffer();
-          const { field, info } = loadDngField(buffer);
+          const { field, info, linear } = loadDngField(buffer);
           setRawInfo(info);
-          session.setSource(file.name, field);
+          session.setSource(file.name, field, linear);
         } else {
           const field = await loadLuminanceField(file);
           setRawInfo(null);
@@ -253,6 +256,13 @@ export function ExposureBench() {
             精度分類: {LATENT_IMAGE_MODEL_INFO.accuracy}（潜像形成モデル・未校正の候補値）
           </span>
         </div>
+        {session.negativeDensity && (
+          <p className="control-note">
+            確定済みのネガがあります。再露光すると、そのネガは破棄されず
+            Archive に自動で保管されてから、新しい潜像が形成されます
+            （仕様書 2.2: RAW・潜像・ネガは独立したオブジェクトとして保持）。
+          </p>
+        )}
       </div>
 
       {sourceField && (

@@ -161,6 +161,9 @@ export function WetBench() {
 
   const resetDevelopment = () => {
     setRunning(false);
+    // 確定済みのネガはリセットでも破棄しない（Archive へ保管してから戻す。
+    // 保管対象でない場合は archiveCurrentNegative 側で何もしない）
+    session.archiveCurrentNegative();
     applyState(null);
     session.setNegativeDensity(null);
   };
