@@ -1,8 +1,12 @@
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { transmittanceFromDensity } from '../../engine/densitometry';
+import type { ScalarField } from '../../engine/types';
 import { useSession } from '../../app/session';
+import type { ArchivedNegative } from '../../app/session';
 import { FieldCanvas, clamp01 } from '../FieldCanvas';
 import type { FieldMapper } from '../FieldCanvas';
+import { runProcedureReplayAsync } from '../../project/replay';
+import { densityToPngBlob, downloadBlob } from '../../project/exporter';
 
 /** ネガの透過光表示: 透過率 τ = 10^(−D) をそのまま明るさにする（ポジ変換しない） */
 const negativeMapper: FieldMapper = (d) => {
@@ -10,25 +14,56 @@ const negativeMapper: FieldMapper = (d) => {
   return [g, g, g];
 };
 
+function fieldStats(field: ScalarField): { min: number; max: number; mean: number } {
+  const data = field.data;
+  let min = Infinity;
+  let max = -Infinity;
+  let sum = 0;
+  for (let i = 0; i < data.length; i++) {
+    if (data[i] < min) min = data[i];
+    if (data[i] > max) max = data[i];
+    sum += data[i];
+  }
+  return { min, max, mean: sum / data.length };
+}
+
+function formatTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m} 分 ${s} 秒`;
+}
+
 export function LightTable() {
   const session = useSession();
-  const { negativeDensity, latent, devState } = session;
-  /** Archive から呼び出して表示中のネガか（現像状態を伴わない確定ネガ） */
-  const viewingArchived = negativeDensity !== null && devState === null;
+  const { negativeDensity, latent, devState, filmProcess } = session;
+  /** Archive から呼び出して表示中のネガか（作業状態を伴わない確定ネガ） */
+  const viewingArchived =
+    negativeDensity !== null &&
+    devState === null &&
+    filmProcess === null &&
+    (session.negativeInfo ? session.negativeInfo.fromArchive : true);
 
-  const stats = useMemo(() => {
-    if (!negativeDensity) return null;
-    const data = negativeDensity.data;
-    let min = Infinity;
-    let max = -Infinity;
-    let sum = 0;
-    for (let i = 0; i < data.length; i++) {
-      if (data[i] < min) min = data[i];
-      if (data[i] > max) max = data[i];
-      sum += data[i];
-    }
-    return { min, max, mean: sum / data.length };
-  }, [negativeDensity]);
+  const [compareIds, setCompareIds] = useState<number[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState(0);
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const stats = useMemo(
+    () => (negativeDensity ? fieldStats(negativeDensity) : null),
+    [negativeDensity],
+  );
+
+  const currentProcedure = useMemo(() => {
+    const pid = session.negativeInfo?.procedureId;
+    if (pid === undefined) return null;
+    return session.procedures.find((p) => p.id === pid) ?? null;
+  }, [session.negativeInfo, session.procedures]);
+
+  const compareNegatives: ArchivedNegative[] = useMemo(
+    () => session.branchNegatives.filter((n) => compareIds.includes(n.id)),
+    [session.branchNegatives, compareIds],
+  );
 
   if (!negativeDensity) {
     return (
@@ -40,14 +75,59 @@ export function LightTable() {
         <p className="room-description">
           まだ確定したネガがありません。
           {latent
-            ? devState
-              ? ' Wet Bench で現像が進行中です。「現像終了（停止・定着してネガを確定）」を押すと、ここで観察できるようになります。'
-              : ' 潜像は形成されています。Wet Bench で現像し、「現像終了」でネガを確定してください。'
+            ? devState || filmProcess
+              ? ' Wet Bench で現像が進行中です。停止・定着・水洗を経てネガを確定すると、ここで観察できるようになります。'
+              : ' 潜像は形成されています。Wet Bench で現像し、ネガを確定してください。'
             : ' Exposure Bench で画像を読み込んで露光し、Wet Bench で現像・確定してください。'}
         </p>
       </section>
     );
   }
+
+  const exportPreviewPng = async () => {
+    const blob = await densityToPngBlob(negativeDensity);
+    downloadBlob(blob, 'negative-preview.png');
+  };
+
+  const exportFullRes = async () => {
+    if (!currentProcedure || !session.sourceFullLuminance) return;
+    setExporting(true);
+    setExportProgress(0);
+    setExportMessage(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const startedAt = performance.now();
+    try {
+      const result = await runProcedureReplayAsync(
+        session.sourceFullLuminance,
+        currentProcedure,
+        {
+          bandRows: 128,
+          haloRows: 96,
+          signal: controller.signal,
+          onProgress: (f) => setExportProgress(f),
+        },
+      );
+      const blob = await densityToPngBlob(result.density);
+      downloadBlob(blob, 'negative-fullres.png');
+      const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+      setExportMessage(
+        `フル解像度ネガを書き出しました（${result.density.width} × ${result.density.height} px、再計算 ${sec} 秒）。` +
+          'バンド分割で計算したため、バンド境界では拡散の寄与がハロー範囲に限られる近似を含みます。',
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setExportMessage('フル解像度書き出しを中止しました。');
+      } else {
+        setExportMessage(
+          `書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } finally {
+      setExporting(false);
+      abortRef.current = null;
+    }
+  };
 
   return (
     <section>
@@ -59,7 +139,10 @@ export function LightTable() {
       <p className="room-description">
         確定したネガを透過光で表示しています。各画素の明るさは透過率 τ = 10^(−D)
         そのもので、<strong>ポジ変換はしていません</strong>。明るい部分ほど濃度が
-        低く、光を通します。
+        低く、光を通します。表示中のネガはプレビュー解像度
+        （{negativeDensity.width} × {negativeDensity.height} px）の計算結果です。
+        フル解像度の書き出しは、手順記録をフル解像度データへ再適用して
+        一括計算します。
       </p>
 
       <div className="field-block">
@@ -71,10 +154,128 @@ export function LightTable() {
             Dmin: <span className="numeric">{stats.min.toFixed(3)}</span> / Dmax:{' '}
             <span className="numeric">{stats.max.toFixed(3)}</span> / 平均 D:{' '}
             <span className="numeric">{stats.mean.toFixed(3)}</span>
-            （濃度は未校正の候補パラメータによる計算値）
+            （現像モデルは Experimental: F-4017 フィット済みだが Calibrated 未達）
+          </p>
+        )}
+        {session.negativeInfo && (
+          <p className="control-note">
+            現像 {formatTime(session.negativeInfo.devTimeSec)} /{' '}
+            {(session.negativeInfo.temperatureK - 273.15).toFixed(1)} ℃ / 停止{' '}
+            {session.negativeInfo.stopSec.toFixed(0)} 秒 / 定着{' '}
+            {formatTime(session.negativeInfo.fixSec)} / 水洗{' '}
+            {formatTime(session.negativeInfo.washSec)} / 残留銀塩{' '}
+            <span className="numeric">
+              {session.negativeInfo.residualHalideMean.toFixed(3)}
+            </span>{' '}
+            / 定着溶解率{' '}
+            <span className="numeric">
+              {(session.negativeInfo.fixedFraction * 100).toFixed(1)} %
+            </span>
           </p>
         )}
       </div>
+
+      <div className="bench-controls">
+        <div className="control-row">
+          <button type="button" className="bench-button" onClick={exportPreviewPng}>
+            プレビュー解像度の PNG を書き出す
+          </button>
+          <button
+            type="button"
+            className="bench-button"
+            onClick={exportFullRes}
+            disabled={!currentProcedure || !session.sourceFullLuminance || exporting}
+          >
+            フル解像度で再計算して書き出す
+          </button>
+          {exporting && (
+            <button
+              type="button"
+              className="bench-button"
+              onClick={() => abortRef.current?.abort()}
+            >
+              中止
+            </button>
+          )}
+          {exporting && (
+            <span className="control-note">
+              再計算中… <span className="numeric">{Math.round(exportProgress * 100)} %</span>
+              （{session.sourceFullLuminance?.width} × {session.sourceFullLuminance?.height} px。
+              端末性能によっては長時間かかります）
+            </span>
+          )}
+        </div>
+        {!currentProcedure && (
+          <p className="control-note">
+            このネガには手順記録がないため、フル解像度での再計算はできません
+            （手順記録は Wet Bench で確定したネガに付きます）。
+          </p>
+        )}
+        {currentProcedure && !session.sourceFullLuminance && (
+          <p className="control-note">
+            フル解像度データが保持されていないため、再計算できません。
+          </p>
+        )}
+        {exportMessage && <p className="control-note">{exportMessage}</p>}
+      </div>
+
+      {session.branchNegatives.length > 0 && (
+        <div className="bench-controls">
+          <div className="control-row">
+            <span className="control-label">比較実験: Archive のネガと並べる</span>
+            {session.branchNegatives.map((n) => (
+              <label key={n.id} className="control-note">
+                <input
+                  type="checkbox"
+                  checked={compareIds.includes(n.id)}
+                  onChange={(e) => {
+                    setCompareIds((prev) =>
+                      e.target.checked
+                        ? [...prev, n.id].slice(-2)
+                        : prev.filter((id) => id !== n.id),
+                    );
+                  }}
+                />{' '}
+                #{n.id}（{formatTime(n.devTimeSec)} / 平均 D {n.meanDensity.toFixed(3)}）
+              </label>
+            ))}
+          </div>
+          {compareNegatives.length > 0 && (
+            <div className="compare-row">
+              <div className="field-block">
+                <h3>現在のネガ</h3>
+                <FieldCanvas field={negativeDensity} map={negativeMapper} />
+                {session.negativeInfo && (
+                  <p className="control-note">
+                    現像 {formatTime(session.negativeInfo.devTimeSec)} /{' '}
+                    {(session.negativeInfo.temperatureK - 273.15).toFixed(1)} ℃ / 平均 D{' '}
+                    <span className="numeric">{stats?.mean.toFixed(3)}</span>
+                  </p>
+                )}
+              </div>
+              {compareNegatives.map((n) => (
+                <div className="field-block" key={n.id}>
+                  <h3>Archive #{n.id}</h3>
+                  <FieldCanvas field={n.density} map={negativeMapper} />
+                  <p className="control-note">
+                    現像 {formatTime(n.devTimeSec)} /{' '}
+                    {(n.temperatureK - 273.15).toFixed(1)} ℃ / 平均 D{' '}
+                    <span className="numeric">{n.meanDensity.toFixed(3)}</span>
+                    {n.fixedFraction !== undefined && (
+                      <>
+                        {' / '}定着溶解率{' '}
+                        <span className="numeric">
+                          {(n.fixedFraction * 100).toFixed(1)} %
+                        </span>
+                      </>
+                    )}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {viewingArchived ? (
         <div className="bench-controls">
@@ -87,7 +288,10 @@ export function LightTable() {
             <button
               type="button"
               className="bench-button"
-              onClick={() => session.setNegativeDensity(null)}
+              onClick={() => {
+                session.setNegativeDensity(null);
+                session.setNegativeInfo(null);
+              }}
             >
               表示を終了する
             </button>

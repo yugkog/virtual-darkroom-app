@@ -32,6 +32,8 @@
 import type { ModelInfo, ScalarField } from '../types';
 import type { LatentImage } from '../latent-image';
 
+export * from './process';
+
 export const CHEMISTRY_MODEL_INFO: ModelInfo = {
   name: 'chemical-development',
   version: '0.1.0',

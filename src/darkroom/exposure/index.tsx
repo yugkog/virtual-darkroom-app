@@ -6,7 +6,7 @@ import {
   LATENT_IMAGE_MODEL_INFO,
   formLatentImage,
 } from '../../engine/latent-image';
-import { RAW_MODEL_INFO, decodeDngDownscaled } from '../../engine/raw';
+import { RAW_MODEL_INFO, decodeDng, decodeDngDownscaled } from '../../engine/raw';
 import type { LinearImage, MosaicStats, RawMetadata } from '../../engine/raw';
 import { useSession } from '../../app/session';
 import { FieldCanvas, clamp01 } from '../FieldCanvas';
@@ -30,20 +30,9 @@ function srgbToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-/** 画像ファイル → 線形輝度フィールド（sRGB を線形化し Rec.709 輝度を取る） */
-async function loadLuminanceField(file: File): Promise<ScalarField> {
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, MAX_EDGE_PX / Math.max(bitmap.width, bitmap.height));
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D context unavailable');
-  ctx.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close();
-  const imageData = ctx.getImageData(0, 0, width, height);
+/** 描画済み ImageData から線形輝度フィールドを作る */
+function luminanceFromImageData(imageData: ImageData): ScalarField {
+  const { width, height } = imageData;
   const px = imageData.data;
   const data = new Float32Array(width * height);
   for (let i = 0; i < data.length; i++) {
@@ -57,15 +46,33 @@ async function loadLuminanceField(file: File): Promise<ScalarField> {
 }
 
 /**
- * DNG ファイル → 線形輝度フィールド。
- * 自前デコーダでシーンリニア RGB（linear sRGB）を得て、Rec.709 係数で
- * 輝度化する。sRGB への線形化は行わない（入力自体が線形のため）。
- * 色変換行列の都合で小さな負値が出ることがあるため 0 でクランプする。
+ * 画像ファイル → 線形輝度フィールド（プレビュー用グリッド + フル解像度）。
+ * フル解像度はプロシージャル書き出しの入力として保持する。
  */
-function loadDngField(
-  buffer: ArrayBuffer,
-): { field: ScalarField; info: RawLoadInfo; linear: LinearImage } {
-  const { image, stats } = decodeDngDownscaled(buffer, MAX_EDGE_PX);
+async function loadLuminanceField(
+  file: File,
+): Promise<{ field: ScalarField; full: ScalarField }> {
+  const bitmap = await createImageBitmap(file);
+  const draw = (w: number, h: number): ScalarField => {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    return luminanceFromImageData(ctx.getImageData(0, 0, w, h));
+  };
+  const full = draw(bitmap.width, bitmap.height);
+  const scale = Math.min(1, MAX_EDGE_PX / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const field = scale >= 1 ? full : draw(width, height);
+  bitmap.close();
+  return { field, full };
+}
+
+/** LinearImage（シーンリニア RGB）から輝度フィールドを作る */
+function luminanceFromLinear(image: LinearImage): ScalarField {
   const { width, height, data } = image;
   const lum = new Float32Array(width * height);
   for (let i = 0; i < lum.length; i++) {
@@ -73,12 +80,39 @@ function loadDngField(
     const y = 0.2126 * data[o] + 0.7152 * data[o + 1] + 0.0722 * data[o + 2];
     lum[i] = y < 0 ? 0 : y;
   }
+  return { width, height, pixelSizeMm: FRAME_WIDTH_MM / width, data: lum };
+}
+
+/**
+ * DNG ファイル → 線形輝度フィールド。
+ * 自前デコーダでシーンリニア RGB（linear sRGB）を得て、Rec.709 係数で
+ * 輝度化する。sRGB への線形化は行わない（入力自体が線形のため）。
+ * 色変換行列の都合で小さな負値が出ることがあるため 0 でクランプする。
+ */
+function loadDngField(
+  buffer: ArrayBuffer,
+): {
+  field: ScalarField;
+  info: RawLoadInfo;
+  linear: LinearImage;
+  fullLuminance: ScalarField;
+} {
+  const { image, stats } = decodeDngDownscaled(buffer, MAX_EDGE_PX);
+  // フル解像度デコード（プロシージャル書き出しの入力として保持する）。
+  // 縮小デコードとは別に、元の解像度のままデモザイクする。
+  const full = decodeDng(buffer);
   return {
-    field: { width, height, pixelSizeMm: FRAME_WIDTH_MM / width, data: lum },
-    info: { metadata: image.metadata, stats, gridWidth: width, gridHeight: height },
+    field: luminanceFromLinear(image),
+    info: {
+      metadata: image.metadata,
+      stats,
+      gridWidth: image.width,
+      gridHeight: image.height,
+    },
     // デコード済みシーンリニア RGB は RAW 由来の物質としてセッションに
     // 保持する（仕様書 2.2）。輝度フィールドだけにして捨てない。
     linear: image,
+    fullLuminance: luminanceFromLinear(full),
   };
 }
 
@@ -120,13 +154,20 @@ export function ExposureBench() {
       try {
         if (/\.dng$/i.test(file.name)) {
           const buffer = await file.arrayBuffer();
-          const { field, info, linear } = loadDngField(buffer);
+          const { field, info, linear, fullLuminance } = loadDngField(buffer);
           setRawInfo(info);
-          session.setSource(file.name, field, linear);
+          session.setSource(file.name, field, {
+            linearImage: linear,
+            fullLuminance,
+            kind: 'dng',
+          });
         } else {
-          const field = await loadLuminanceField(file);
+          const { field, full } = await loadLuminanceField(file);
           setRawInfo(null);
-          session.setSource(file.name, field);
+          session.setSource(file.name, field, {
+            fullLuminance: full,
+            kind: 'image',
+          });
         }
       } catch (err) {
         setRawInfo(null);
@@ -156,6 +197,8 @@ export function ExposureBench() {
       data: Float32Array.from(sourceField.data, (v) => v * gain),
     };
     setLatent(formLatentImage(exposure, DEFAULT_GRAIN_POPULATION, seed, { withClasses: true }));
+    // 露光条件は手順記録の材料としてセッションに残す
+    session.setExposureRecord({ ev, seed, withClasses: true });
   }, [sourceField, setLatent, ev, seed]);
 
   return (
@@ -270,7 +313,19 @@ export function ExposureBench() {
           <h3>読み込んだ画像（線形輝度・表示は √ 補正）</h3>
           <FieldCanvas field={sourceField} map={sourceMapper} />
           <p className="control-note">
-            {sourceField.width} × {sourceField.height} px グリッド
+            プレビュー計算グリッド: {sourceField.width} × {sourceField.height} px
+            {session.sourceFullLuminance && (
+              <>
+                {' / '}フル解像度データを保持: {session.sourceFullLuminance.width} ×{' '}
+                {session.sourceFullLuminance.height} px
+              </>
+            )}
+          </p>
+          <p className="control-note">
+            対話プレビューは縮小グリッドで計算します。現像条件は手順記録として
+            保存され、書き出し時にフル解像度データへ同じ手順を再適用して
+            一括計算します（プロシージャル方式）。プレビューと本計算の差は
+            解像度だけです。
           </p>
         </div>
       )}

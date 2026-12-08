@@ -14,16 +14,21 @@
  *   から置き換える。潜像は前の RAW に属する物質なので、新しい画像の
  *   読み込み時に限り新しい RAW の作業へ置き換わる（その潜像から作られた
  *   確定ネガは上記の自動保管で残る）。
- * - DNG の場合はデコード済みシーンリニア RGB（sourceLinearImage）も
- *   RAW 由来の物質として保持し、再露光のたびに再デコードしなくてよい
- *   ようにする。元の DNG ファイル自体は保持しない。
+ * - DNG の場合はデコード済みシーンリニア RGB（sourceLinearImage、縮小版）と
+ *   フル解像度の輝度（sourceFullLuminance）を RAW 由来の物質として保持し、
+ *   再露光のたびに再デコードしなくてよいようにする。元の DNG ファイル
+ *   自体は保持しない。
+ * - 現像の条件は手順記録（DevelopmentProcedure）として保持する。
+ *   プレビューと書き出し時の本計算は同じ手順記録から導かれる。
  */
 import { createContext, useContext, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ScalarField } from '../engine/types';
 import type { LatentImage } from '../engine/latent-image';
-import type { DevelopmentState } from '../engine/chemistry';
+import type { DevelopmentState, FilmProcessState } from '../engine/chemistry';
 import type { LinearImage } from '../engine/raw';
+import type { DevelopmentProcedure } from '../project/procedure';
+import type { PaperProcedure } from '../engine/printing';
 
 /**
  * 分岐で保管されたネガ（仕様書 2.2）。
@@ -41,35 +46,115 @@ export interface ArchivedNegative {
   temperatureK: number;
   /** 平均濃度 D（保管時点の読み取り値） */
   meanDensity: number;
+  /** 手順記録の ID（記録がある場合） */
+  procedureId?: number;
+  /** 停止・定着・水洗の実施時間 [s] */
+  stopSec?: number;
+  fixSec?: number;
+  washSec?: number;
+  /** 残留銀塩の平均量と定着の進捗率 */
+  residualHalideMean?: number;
+  fixedFraction?: number;
+  /** 残留薬品レベル（水洗の記録） */
+  residualChemistry?: number;
+  /** Drying Rack で乾燥まで終えたか */
+  dried?: boolean;
+}
+
+/** 確定したプリント（印画紙側の物質オブジェクト） */
+export interface ArchivedPrint {
+  id: number;
+  /** 反射濃度フィールド */
+  density: ScalarField;
+  /** プリントの手順記録 */
+  procedure: PaperProcedure;
+  /** 平均反射濃度（保管時点の読み取り値） */
+  meanDensity: number;
+}
+
+/** 現在の確定ネガに付随する工程情報 */
+export interface NegativeInfo {
+  procedureId?: number;
+  devTimeSec: number;
+  temperatureK: number;
+  stopSec: number;
+  fixSec: number;
+  washSec: number;
+  residualHalideMean: number;
+  fixedFraction: number;
+  residualChemistry: number;
+  warnings: string[];
+  /** Archive から呼び出して表示中のネガかどうか（自動保管の対象外判定） */
+  fromArchive: boolean;
+}
+
+/** 露光の記録（手順記録の材料） */
+export interface ExposureRecord {
+  ev: number;
+  seed: number;
+  withClasses: boolean;
+}
+
+export interface SourceExtras {
+  linearImage?: LinearImage | null;
+  /** フル解像度の輝度フィールド（書き出し時の本計算の入力） */
+  fullLuminance?: ScalarField | null;
+  kind?: 'dng' | 'image';
 }
 
 export interface DarkroomSession {
   /** 読み込んだ画像ファイル名 */
   sourceName: string | null;
-  /** 読み込んだ画像の線形輝度フィールド（sRGB を線形化済み） */
+  /** ソースの種別 */
+  sourceKind: 'dng' | 'image' | null;
+  /** 読み込んだ画像の線形輝度フィールド（プレビュー用グリッド） */
   sourceField: ScalarField | null;
   /**
    * DNG からデコードしたシーンリニア RGB（縮小済み）。
    * RAW 由来の物質として潜像・ネガと共存させる。JPEG / PNG では null。
    */
   sourceLinearImage: LinearImage | null;
+  /** フル解像度の輝度フィールド（プロシージャル書き出しの入力） */
+  sourceFullLuminance: ScalarField | null;
   /** 露光で形成された潜像 */
   latent: LatentImage | null;
+  /** 露光条件の記録 */
+  exposureRecord: ExposureRecord | null;
   /** Wet Bench の現像状態（進行中・一時停止中） */
   devState: DevelopmentState | null;
+  /** 停止・定着・水洗の工程状態（現像を止めた後） */
+  filmProcess: FilmProcessState | null;
   /** 現像終了（停止・定着）で確定したネガの濃度フィールド */
   negativeDensity: ScalarField | null;
+  /** 現在の確定ネガの工程情報 */
+  negativeInfo: NegativeInfo | null;
   /** 分岐で Archive に保管されたネガ（独立したオブジェクトとして保持） */
   branchNegatives: ArchivedNegative[];
+  /** 手順記録の一覧（実験ノート） */
+  procedures: DevelopmentProcedure[];
+  /** Loading Room でタンクへ装填済みか */
+  loadedIntoTank: boolean;
+  /** 保管されたプリント */
+  prints: ArchivedPrint[];
 
-  setSource: (name: string, field: ScalarField, linearImage?: LinearImage | null) => void;
+  setSource: (name: string, field: ScalarField, extras?: SourceExtras) => void;
   setLatent: (latent: LatentImage) => void;
+  setExposureRecord: (record: ExposureRecord | null) => void;
   setDevState: (state: DevelopmentState | null) => void;
+  setFilmProcess: (state: FilmProcessState | null) => void;
   setNegativeDensity: (density: ScalarField | null) => void;
+  setNegativeInfo: (info: NegativeInfo | null) => void;
+  setLoadedIntoTank: (loaded: boolean) => void;
+  addProcedure: (procedure: DevelopmentProcedure) => void;
+  /** ネガを直接 Archive へ保管する（再実行結果など、作業状態を経由しない場合） */
+  addArchivedNegative: (neg: Omit<ArchivedNegative, 'id'>) => void;
+  addPrint: (print: Omit<ArchivedPrint, 'id'>) => void;
+  updateArchivedNegative: (id: number, patch: Partial<ArchivedNegative>) => void;
   /**
    * 現在の確定ネガを Archive に保管し、潜像から別の現像試行へ分岐する。
    * 潜像はそのまま保持され、現像状態と作業中のネガだけが離れる。
-   * 現像状態がない（Archive から呼び出したネガを表示中など）場合は何もしない。
+   * 現像状態も工程情報もない（Archive から呼び出したネガを表示中など）
+   * 場合は何もしない。
    */
   archiveCurrentNegative: () => void;
 }
@@ -84,23 +169,52 @@ const SessionContext = createContext<DarkroomSession | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [sourceName, setSourceName] = useState<string | null>(null);
+  const [sourceKind, setSourceKind] = useState<'dng' | 'image' | null>(null);
   const [sourceField, setSourceField] = useState<ScalarField | null>(null);
   const [sourceLinearImage, setSourceLinearImage] = useState<LinearImage | null>(null);
+  const [sourceFullLuminance, setSourceFullLuminance] = useState<ScalarField | null>(null);
   const [latent, setLatentState] = useState<LatentImage | null>(null);
+  const [exposureRecord, setExposureRecordState] = useState<ExposureRecord | null>(null);
   const [devState, setDevStateState] = useState<DevelopmentState | null>(null);
+  const [filmProcess, setFilmProcessState] = useState<FilmProcessState | null>(null);
   const [negativeDensity, setNegativeDensityState] = useState<ScalarField | null>(null);
+  const [negativeInfo, setNegativeInfoState] = useState<NegativeInfo | null>(null);
   const [branchNegatives, setBranchNegatives] = useState<ArchivedNegative[]>([]);
+  const [procedures, setProcedures] = useState<DevelopmentProcedure[]>([]);
+  const [loadedIntoTank, setLoadedIntoTankState] = useState(false);
+  const [prints, setPrints] = useState<ArchivedPrint[]>([]);
   const branchIdRef = useRef(1);
+  const printIdRef = useRef(1);
 
   const session = useMemo<DarkroomSession>(() => {
     /**
      * 確定済みネガを Archive へ自動保管する（仕様書 2.2）。
      * 作業対象の置き換え（再露光・新しい画像の読み込み）で確定ネガが
-     * 失われないようにするための共通処理。現像状態を伴わないネガ
-     * （Archive から呼び出して表示中のもの）は既に保管済みなので対象外。
+     * 失われないようにするための共通処理。Archive から呼び出して
+     * 表示中のネガ（fromArchive）は既に保管済みなので対象外。
      */
     const autoArchiveNegative = () => {
-      if (!negativeDensity || !devState) return;
+      if (!negativeDensity) return;
+      if (negativeInfo) {
+        if (negativeInfo.fromArchive) return;
+        const snapshot: ArchivedNegative = {
+          id: branchIdRef.current++,
+          density: negativeDensity,
+          devTimeSec: negativeInfo.devTimeSec,
+          temperatureK: negativeInfo.temperatureK,
+          meanDensity: meanOf(negativeDensity.data),
+          procedureId: negativeInfo.procedureId,
+          stopSec: negativeInfo.stopSec,
+          fixSec: negativeInfo.fixSec,
+          washSec: negativeInfo.washSec,
+          residualHalideMean: negativeInfo.residualHalideMean,
+          fixedFraction: negativeInfo.fixedFraction,
+          residualChemistry: negativeInfo.residualChemistry,
+        };
+        setBranchNegatives((prev) => [...prev, snapshot]);
+        return;
+      }
+      if (!devState) return;
       const snapshot: ArchivedNegative = {
         id: branchIdRef.current++,
         density: negativeDensity,
@@ -110,44 +224,94 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       };
       setBranchNegatives((prev) => [...prev, snapshot]);
     };
+    const clearWorkStates = () => {
+      setDevStateState(null);
+      setFilmProcessState(null);
+      setNegativeDensityState(null);
+      setNegativeInfoState(null);
+    };
     return {
       sourceName,
+      sourceKind,
       sourceField,
       sourceLinearImage,
+      sourceFullLuminance,
       latent,
+      exposureRecord,
       devState,
+      filmProcess,
       negativeDensity,
+      negativeInfo,
       branchNegatives,
-      setSource: (name, field, linearImage) => {
+      procedures,
+      loadedIntoTank,
+      prints,
+      setSource: (name, field, extras) => {
         // 確定ネガは破棄せず Archive へ自動保管してから置き換える
         autoArchiveNegative();
         setSourceName(name);
+        setSourceKind(extras?.kind ?? 'image');
         setSourceField(field);
-        setSourceLinearImage(linearImage ?? null);
+        setSourceLinearImage(extras?.linearImage ?? null);
+        setSourceFullLuminance(extras?.fullLuminance ?? null);
         // 潜像は前の RAW に属する物質なので、新しい RAW の作業へ置き換わる
         setLatentState(null);
-        setDevStateState(null);
-        setNegativeDensityState(null);
+        setExposureRecordState(null);
+        setLoadedIntoTankState(false);
+        clearWorkStates();
       },
       setLatent: (next) => {
         // 再露光でも確定ネガは破棄しない（Archive へ自動保管）
         autoArchiveNegative();
         setLatentState(next);
-        setDevStateState(null);
-        setNegativeDensityState(null);
+        setLoadedIntoTankState(false);
+        clearWorkStates();
       },
+      setExposureRecord: (record) => setExposureRecordState(record),
       setDevState: (state) => setDevStateState(state),
+      setFilmProcess: (state) => setFilmProcessState(state),
       setNegativeDensity: (density) => setNegativeDensityState(density),
+      setNegativeInfo: (info) => setNegativeInfoState(info),
+      setLoadedIntoTank: (loaded) => setLoadedIntoTankState(loaded),
+      addProcedure: (procedure) =>
+        setProcedures((prev) => [...prev, procedure]),
+      addArchivedNegative: (neg) =>
+        setBranchNegatives((prev) => [
+          ...prev,
+          { ...neg, id: branchIdRef.current++ },
+        ]),
+      addPrint: (print) =>
+        setPrints((prev) => [...prev, { ...print, id: printIdRef.current++ }]),
+      updateArchivedNegative: (id, patch) =>
+        setBranchNegatives((prev) =>
+          prev.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+        ),
       archiveCurrentNegative: () => {
         // 分岐は「現像して確定したネガ」からのみ行う。
-        // Archive から呼び出して表示中のネガ（現像状態なし）は対象外。
-        if (!negativeDensity || !devState) return;
+        // Archive から呼び出して表示中のネガは対象外。
+        if (!negativeDensity) return;
+        if (!devState && (!negativeInfo || negativeInfo.fromArchive)) return;
         autoArchiveNegative();
-        setDevStateState(null);
-        setNegativeDensityState(null);
+        clearWorkStates();
       },
     };
-  }, [sourceName, sourceField, sourceLinearImage, latent, devState, negativeDensity, branchNegatives]);
+  }, [
+    sourceName,
+    sourceKind,
+    sourceField,
+    sourceLinearImage,
+    sourceFullLuminance,
+    latent,
+    exposureRecord,
+    devState,
+    filmProcess,
+    negativeDensity,
+    negativeInfo,
+    branchNegatives,
+    procedures,
+    loadedIntoTank,
+    prints,
+  ]);
 
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
 }
