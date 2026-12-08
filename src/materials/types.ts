@@ -91,6 +91,31 @@ export interface DeveloperProfile {
   dataVersion: string;
 }
 
+/**
+ * 処理レシピ: フィルム×現像液×処理条件の組み合わせ。
+ * 特性曲線や校正結果は単体の材料ではなく、この組み合わせに紐づく
+ * （docs/material-data-schema.md の決定）。
+ */
+export interface DevelopmentRecipe {
+  id: string;
+  filmId: string;
+  developerId: string;
+  /** 希釈（DeveloperProfile.standardDilutions の表記に従う） */
+  dilution: string;
+  /** タンク方式。特性曲線の条件はタンク方式で変わるため必須とする */
+  tank: 'large' | 'small' | 'rotary' | 'tray';
+  /** 標準現像温度 [℃] */
+  temperatureC: SourcedValue<number>;
+  /** 撹拌方式と間隔（engine/chemistry の AgitationPattern と同じ語彙） */
+  agitation: {
+    method: 'continuous' | 'intermittent' | 'stand' | 'manual-inversion';
+    intervalSec?: number;
+    durationSec?: number;
+  };
+  provenance: DataProvenance[];
+  dataVersion: string;
+}
+
 export interface PaperProfile {
   id: string;
   manufacturer: string;
