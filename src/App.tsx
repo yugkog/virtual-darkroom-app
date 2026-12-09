@@ -44,8 +44,8 @@ const STAGES: StageDef[] = [
   { id: 'wet-bench', label: 'Wet Bench', role: 'フィルム現像（反応拡散モデル）', component: WetBench },
   { id: 'drying-rack', label: 'Drying Rack', role: '水洗・乾燥', component: DryingRack, transit: true },
   { id: 'light-table', label: 'Light Table', role: 'ネガの観察（透過光）', component: LightTable },
-  { id: 'enlarger', label: 'Enlarger', role: '印画紙への焼き付け', component: EnlargerRoom, placeholderPhase: 'Phase 4' },
-  { id: 'print-bath', label: 'Print Bath', role: '印画紙の現像', component: PrintBath, placeholderPhase: 'Phase 4' },
+  { id: 'enlarger', label: 'Enlarger', role: '印画紙への焼き付け', component: EnlargerRoom },
+  { id: 'print-bath', label: 'Print Bath', role: '印画紙の現像', component: PrintBath },
   { id: 'archive', label: 'Archive', role: 'ネガ・プリント・現像記録の保管', component: ArchiveRoom },
 ];
 

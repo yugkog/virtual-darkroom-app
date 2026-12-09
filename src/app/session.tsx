@@ -30,6 +30,16 @@ import type { LinearImage } from '../engine/raw';
 import type { DevelopmentProcedure } from '../project/procedure';
 import type { PaperProcedure } from '../engine/printing';
 
+/** 露光済み印画紙（Enlarger → Print Bath で引き継ぐ物質） */
+export interface ExposedPaper {
+  /** 印画紙の潜像 */
+  latent: LatentImage;
+  /** 印画紙面の露光量フィールド */
+  exposureField: ScalarField;
+  /** 印画紙側の手順記録（現像を進めながら baths / duration を更新する） */
+  procedure: PaperProcedure;
+}
+
 /**
  * 分岐で保管されたネガ（仕様書 2.2）。
  * 同じ潜像から別の現像試行を分岐させるとき、確定済みのネガは
@@ -136,6 +146,12 @@ export interface DarkroomSession {
   loadedIntoTank: boolean;
   /** 保管されたプリント */
   prints: ArchivedPrint[];
+  /** 露光済み印画紙（焼き付け後・現像前） */
+  exposedPaper: ExposedPaper | null;
+  /** 印画紙の現像状態 */
+  paperDevState: DevelopmentState | null;
+  /** 印画紙の浴工程状態 */
+  paperProcess: FilmProcessState | null;
 
   setSource: (name: string, field: ScalarField, extras?: SourceExtras) => void;
   setLatent: (latent: LatentImage) => void;
@@ -145,6 +161,9 @@ export interface DarkroomSession {
   setNegativeDensity: (density: ScalarField | null) => void;
   setNegativeInfo: (info: NegativeInfo | null) => void;
   setLoadedIntoTank: (loaded: boolean) => void;
+  setExposedPaper: (paper: ExposedPaper | null) => void;
+  setPaperDevState: (state: DevelopmentState | null) => void;
+  setPaperProcess: (state: FilmProcessState | null) => void;
   addProcedure: (procedure: DevelopmentProcedure) => void;
   /** ネガを直接 Archive へ保管する（再実行結果など、作業状態を経由しない場合） */
   addArchivedNegative: (neg: Omit<ArchivedNegative, 'id'>) => void;
@@ -183,6 +202,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [procedures, setProcedures] = useState<DevelopmentProcedure[]>([]);
   const [loadedIntoTank, setLoadedIntoTankState] = useState(false);
   const [prints, setPrints] = useState<ArchivedPrint[]>([]);
+  const [exposedPaper, setExposedPaperState] = useState<ExposedPaper | null>(null);
+  const [paperDevState, setPaperDevStateState] = useState<DevelopmentState | null>(null);
+  const [paperProcess, setPaperProcessState] = useState<FilmProcessState | null>(null);
   const branchIdRef = useRef(1);
   const printIdRef = useRef(1);
 
@@ -246,6 +268,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       procedures,
       loadedIntoTank,
       prints,
+      exposedPaper,
+      paperDevState,
+      paperProcess,
       setSource: (name, field, extras) => {
         // 確定ネガは破棄せず Archive へ自動保管してから置き換える
         autoArchiveNegative();
@@ -273,6 +298,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setNegativeDensity: (density) => setNegativeDensityState(density),
       setNegativeInfo: (info) => setNegativeInfoState(info),
       setLoadedIntoTank: (loaded) => setLoadedIntoTankState(loaded),
+      setExposedPaper: (paper) => {
+        setExposedPaperState(paper);
+        setPaperDevStateState(null);
+        setPaperProcessState(null);
+      },
+      setPaperDevState: (state) => setPaperDevStateState(state),
+      setPaperProcess: (state) => setPaperProcessState(state),
       addProcedure: (procedure) =>
         setProcedures((prev) => [...prev, procedure]),
       addArchivedNegative: (neg) =>
@@ -311,6 +343,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     procedures,
     loadedIntoTank,
     prints,
+    exposedPaper,
+    paperDevState,
+    paperProcess,
   ]);
 
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
