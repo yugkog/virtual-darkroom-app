@@ -306,6 +306,25 @@ body {
 }
 
 /* 物質がまだ届いていない工程での案内（面と影で示す） */
+.storage-notice {
+  margin: 0 0 18px;
+  padding: 14px 18px;
+  background: var(--steel);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--paper);
+}
+
+.storage-notice p {
+  margin: 0 0 8px;
+}
+
+.storage-notice-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .page-notice {
   margin: 0 0 18px;
   padding: 14px 18px;

@@ -482,6 +482,33 @@ function LabPage() {
   );
 }
 
+/** IndexedDB から作業状態を復元した際の通知（失われたデータの明示を含む） */
+function RestoredNotice() {
+  const session = useSession();
+  if (!session.restoredNotice) return null;
+  return (
+    <div className="storage-notice" role="status">
+      <p>{session.restoredNotice}</p>
+      <div className="storage-notice-actions">
+        <button
+          type="button"
+          className="bench-button"
+          onClick={() => session.clearStoredSession()}
+        >
+          保存した作業を消去する
+        </button>
+        <button
+          type="button"
+          className="bench-button"
+          onClick={() => session.dismissRestoredNotice()}
+        >
+          閉じる
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function DarkroomShell() {
   const route = useHashRoute();
 
@@ -494,6 +521,8 @@ function DarkroomShell() {
         </div>
         <MaterialReadout />
       </header>
+
+      <RestoredNotice />
 
       {route.kind === 'stage' ? (
         <StagePage

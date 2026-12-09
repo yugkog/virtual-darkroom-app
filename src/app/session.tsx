@@ -3,7 +3,9 @@
  *
  * 物質が工程間を移動する体験として、Exposure Bench → Wet Bench →
  * Light Table で同じオブジェクト（輝度フィールド・潜像・現像状態・
- * 確定ネガ）を引き継ぐ。永続化はしない（リロードで消える）。
+ * 確定ネガ）を引き継ぐ。作業状態は IndexedDB に保存し、再訪時に
+ * 復元する（src/storage/session-store.ts）。ただしフル解像度の
+ * 輝度データそのものは保存対象外で、復元時はその旨を UI に明示する。
  *
  * 状態保持の方針（仕様書 2.2「物質の状態を保持する」、本人の確認事項）:
  * - RAW・潜像・ネガは独立したオブジェクトとして共存させる。下流の工程
@@ -21,8 +23,23 @@
  * - 現像の条件は手順記録（DevelopmentProcedure）として保持する。
  *   プレビューと書き出し時の本計算は同じ手順記録から導かれる。
  */
-import { createContext, useContext, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { ReactNode } from 'react';
+import {
+  clearStoredSession as clearStoredSessionDb,
+  loadStoredSession,
+  saveStoredSession,
+  serializeSession,
+  type SessionSnapshot,
+} from '../storage/session-store';
 import type { ScalarField } from '../engine/types';
 import type { LatentImage } from '../engine/latent-image';
 import type { DevelopmentState, FilmProcessState } from '../engine/chemistry';
@@ -152,6 +169,12 @@ export interface DarkroomSession {
   paperDevState: DevelopmentState | null;
   /** 印画紙の浴工程状態 */
   paperProcess: FilmProcessState | null;
+  /** IndexedDB から復元した際に表示する通知（復元しなかった場合は null） */
+  restoredNotice: string | null;
+  /** 保存した作業状態を消去し、セッションを初期状態に戻す */
+  clearStoredSession: () => void;
+  /** 復元通知を閉じる（保存データは消えない） */
+  dismissRestoredNotice: () => void;
 
   setSource: (name: string, field: ScalarField, extras?: SourceExtras) => void;
   setLatent: (latent: LatentImage) => void;
@@ -205,8 +228,152 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [exposedPaper, setExposedPaperState] = useState<ExposedPaper | null>(null);
   const [paperDevState, setPaperDevStateState] = useState<DevelopmentState | null>(null);
   const [paperProcess, setPaperProcessState] = useState<FilmProcessState | null>(null);
+  /** フル解像度ソースの寸法（データ自体は永続化しないため寸法だけ別に持つ） */
+  const [fullSize, setFullSize] = useState<{ width: number; height: number } | null>(null);
+  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
   const branchIdRef = useRef(1);
   const printIdRef = useRef(1);
+  const hydratedRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+
+  /** 保存した作業状態を消去し、セッションを初期状態に戻す */
+  const clearStoredSession = useCallback(() => {
+    void clearStoredSessionDb();
+    setSourceName(null);
+    setSourceKind(null);
+    setSourceField(null);
+    setSourceLinearImage(null);
+    setSourceFullLuminance(null);
+    setFullSize(null);
+    setLatentState(null);
+    setExposureRecordState(null);
+    setDevStateState(null);
+    setFilmProcessState(null);
+    setNegativeDensityState(null);
+    setNegativeInfoState(null);
+    setBranchNegatives([]);
+    setProcedures([]);
+    setLoadedIntoTankState(false);
+    setPrints([]);
+    setExposedPaperState(null);
+    setPaperDevStateState(null);
+    setPaperProcessState(null);
+    branchIdRef.current = 1;
+    printIdRef.current = 1;
+    setRestoredNotice(null);
+  }, []);
+
+  const dismissRestoredNotice = useCallback(() => setRestoredNotice(null), []);
+
+  // 起動時に IndexedDB から前回の作業状態を復元する
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const snap = await loadStoredSession();
+      if (cancelled) return;
+      hydratedRef.current = true;
+      if (!snap) return;
+      const hasContent =
+        snap.sourceField !== null ||
+        snap.latent !== null ||
+        snap.negativeDensity !== null ||
+        snap.branchNegatives.length > 0 ||
+        snap.procedures.length > 0 ||
+        snap.prints.length > 0;
+      if (!hasContent) return;
+      setSourceName(snap.sourceName);
+      setSourceKind(snap.sourceKind);
+      setSourceField(snap.sourceField);
+      setFullSize(snap.fullSize);
+      setLatentState(snap.latent);
+      setExposureRecordState(snap.exposureRecord);
+      setDevStateState(snap.devState);
+      setFilmProcessState(snap.filmProcess);
+      setNegativeDensityState(snap.negativeDensity);
+      setNegativeInfoState(snap.negativeInfo);
+      setBranchNegatives(snap.branchNegatives);
+      setProcedures(snap.procedures);
+      setLoadedIntoTankState(snap.loadedIntoTank);
+      setPrints(snap.prints);
+      setExposedPaperState(snap.exposedPaper);
+      setPaperDevStateState(snap.paperDevState);
+      setPaperProcessState(snap.paperProcess);
+      branchIdRef.current = snap.nextBranchId;
+      printIdRef.current = snap.nextPrintId;
+      let notice = '前回の作業状態を復元しました。';
+      if (snap.fullSize) {
+        notice +=
+          ` フル解像度データ（${snap.fullSize.width} × ${snap.fullSize.height} px）は` +
+          '保存対象外のため保持されていません。フル解像度書き出しには元ファイルの' +
+          '再読み込みが必要です。';
+      }
+      setRestoredNotice(notice);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 状態が変わるたびに（デバウンスして）IndexedDB へ保存する。
+  // 空のセッションは保存せず、保存済みレコードがあれば消去する。
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      const snapshot: SessionSnapshot = {
+        sourceName,
+        sourceKind,
+        sourceField,
+        fullSize,
+        latent,
+        exposureRecord,
+        devState,
+        filmProcess,
+        negativeDensity,
+        negativeInfo,
+        branchNegatives,
+        procedures,
+        loadedIntoTank,
+        prints,
+        exposedPaper,
+        paperDevState,
+        paperProcess,
+        nextBranchId: branchIdRef.current,
+        nextPrintId: printIdRef.current,
+      };
+      const isEmpty =
+        sourceField === null &&
+        latent === null &&
+        negativeDensity === null &&
+        branchNegatives.length === 0 &&
+        procedures.length === 0 &&
+        prints.length === 0 &&
+        exposedPaper === null;
+      if (isEmpty) {
+        void clearStoredSessionDb();
+      } else {
+        void saveStoredSession(serializeSession(snapshot));
+      }
+    }, 400);
+  }, [
+    sourceName,
+    sourceKind,
+    sourceField,
+    fullSize,
+    latent,
+    exposureRecord,
+    devState,
+    filmProcess,
+    negativeDensity,
+    negativeInfo,
+    branchNegatives,
+    procedures,
+    loadedIntoTank,
+    prints,
+    exposedPaper,
+    paperDevState,
+    paperProcess,
+  ]);
 
   const session = useMemo<DarkroomSession>(() => {
     /**
@@ -271,6 +438,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       exposedPaper,
       paperDevState,
       paperProcess,
+      restoredNotice,
+      clearStoredSession,
+      dismissRestoredNotice,
       setSource: (name, field, extras) => {
         // 確定ネガは破棄せず Archive へ自動保管してから置き換える
         autoArchiveNegative();
@@ -279,6 +449,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setSourceField(field);
         setSourceLinearImage(extras?.linearImage ?? null);
         setSourceFullLuminance(extras?.fullLuminance ?? null);
+        setFullSize(
+          extras?.fullLuminance
+            ? {
+                width: extras.fullLuminance.width,
+                height: extras.fullLuminance.height,
+              }
+            : null,
+        );
         // 潜像は前の RAW に属する物質なので、新しい RAW の作業へ置き換わる
         setLatentState(null);
         setExposureRecordState(null);
@@ -346,6 +524,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     exposedPaper,
     paperDevState,
     paperProcess,
+    restoredNotice,
+    clearStoredSession,
+    dismissRestoredNotice,
   ]);
 
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;

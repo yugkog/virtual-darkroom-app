@@ -12,9 +12,13 @@ export async function densityToPngBlob(density: ScalarField): Promise<Blob> {
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
-  // 大きな画像でも一度に ImageData を作らず、帯状に描く
+  // 大きな画像でも一度に ImageData を作らず、帯状に描く。
+  // バンドごとにイベントループへ制御を返し、UI を固めない。
   const bandRows = 256;
   for (let y0 = 0; y0 < height; y0 += bandRows) {
+    if (y0 > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
     const rows = Math.min(bandRows, height - y0);
     const img = ctx.createImageData(width, rows);
     for (let i = 0; i < width * rows; i++) {

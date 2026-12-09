@@ -31,8 +31,9 @@ import type { FieldMapper } from '../FieldCanvas';
  * 局所露光時間の増減（投影光の遮光／追加露光）として扱う。
  */
 
+/** 露光量 H [lux·s] の表示: 桁が広いため対数スケールで表示する（表示専用） */
 const exposureMapper: FieldMapper = (v) => {
-  const g = Math.round(255 * clamp01(Math.sqrt(Math.max(0, v))));
+  const g = Math.round(255 * clamp01(Math.log10(1 + Math.max(0, v)) / 2));
   return [g, g, g];
 };
 
@@ -315,11 +316,12 @@ export function EnlargerRoom() {
 
       {exposure && (
         <div className="field-block">
-          <h3>印画紙面の露光量分布（表示は √ 補正）</h3>
+          <h3>印画紙面の露光量分布（表示は対数スケール）</h3>
           <FieldCanvas field={exposure} map={exposureMapper} />
           <p className="control-note">
-            平均露光量 H: <span className="numeric">{mean(exposure.data).toFixed(3)}</span>
-            （相対単位）。マスクがある場合は局所露光時間の増減が反映されています。
+            平均露光量 H: <span className="numeric">{mean(exposure.data).toFixed(2)}</span>
+            lux·s（感度点の目安: 号数 2 で約 4.2 lux·s）。マスクがある場合は
+            局所露光時間の増減が反映されています。
           </p>
         </div>
       )}

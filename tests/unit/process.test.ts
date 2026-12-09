@@ -65,6 +65,24 @@ describe('停止・定着・水洗の状態遷移', () => {
     expect(finLong.warnings.length).toBe(0);
   });
 
+  it('標準手順（停止 30 秒・定着 5 分・水洗 5 分）では警告が出ない', () => {
+    let proc = beginProcessing(developedState(360));
+    proc = stepStopBath(proc, DEFAULT_DEVELOPMENT_PARAMETERS, DEFAULT_BATH_PARAMETERS, 30);
+    proc = stepFixing(proc, DEFAULT_BATH_PARAMETERS, 300);
+    proc = stepWashing(proc, DEFAULT_BATH_PARAMETERS, 300);
+    expect(fixedFraction(proc)).toBeGreaterThan(0.99);
+    const fin = finalizeNegative(proc, { basePlusFog: 0.1, coveringPower: 3 }, DEFAULT_BATH_PARAMETERS);
+    expect(fin.warnings).toEqual([]);
+  });
+
+  it('短い定着（1 分）では依然として定着不十分の警告が出る', () => {
+    let proc = beginProcessing(developedState(360));
+    proc = stepStopBath(proc, DEFAULT_DEVELOPMENT_PARAMETERS, DEFAULT_BATH_PARAMETERS, 30);
+    proc = stepFixing(proc, DEFAULT_BATH_PARAMETERS, 60);
+    const fin = finalizeNegative(proc, { basePlusFog: 0.1, coveringPower: 3 }, DEFAULT_BATH_PARAMETERS);
+    expect(fin.warnings.some((w) => w.includes('定着が不十分'))).toBe(true);
+  });
+
   it('定着なしで確定すると警告が出る', () => {
     const proc = beginProcessing(developedState(60));
     const fin = finalizeNegative(proc, { basePlusFog: 0.1, coveringPower: 3 }, DEFAULT_BATH_PARAMETERS);

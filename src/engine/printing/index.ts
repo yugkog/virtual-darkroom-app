@@ -9,7 +9,12 @@
  * - 潜像形成は号数で変わる感度分布（対数正規）による現像可能割合
  * - 現像はフィルムと同じ反応エンジンに印画紙用パラメータを与える
  * - 濃度は反射濃度（紙白を基準）として換算する
- * 号数パラメータ等はモデルの候補値であり、精度分類は Experimental。
+ *
+ * 露光量 H の単位は lux·s（紙面照度 [lux] × 時間 [s]）で統一する。
+ * 印画紙の感度は Ilford 公表の ISO Speed / ISO Range（ISO 6846）に
+ * アンカーしてある（材料データと PAPER 潜像パラメータのコメント参照）。
+ * 引き伸ばし機の光源定数は実機の照度実測ではなく、標準的な露光時間の
+ * 桁が公表感度と整合するよう置いた候補値であり、精度分類は Experimental。
  */
 import type { ModelInfo, ScalarField } from '../types';
 import type { LatentImage } from '../latent-image';
@@ -32,9 +37,10 @@ export const PRINTING_MODEL_INFO: ModelInfo = {
   accuracy: 'Experimental',
   status: 'implemented-unverified',
   verifiedScope:
-    '投影計算・印画紙潜像・印画紙現像の数値計算が単体テストで検証済み。実プリントとの照合は未実施',
+    '投影計算・印画紙潜像・印画紙現像の数値計算が単体テストで検証済み。印画紙の応答幅と感度点が Ilford 公表の ISO Range / ISO Speed（ISO 6846）に一致することをテストで確認している。実プリントとの照合は未実施',
   references: [
-    'ILFORD MULTIGRADE RC DELUXE Technical Information, March 2020',
+    'ILFORD MULTIGRADE RC PAPERS Technical Information (2020): ISO Range / ISO Speed tables for MULTIGRADE RC DELUXE',
+    'ISO 6846: Photography — Black-and-white continuous-tone papers — Determination of ISO speed and ISO range',
     'Ansel Adams, The Print',
   ],
 };
@@ -167,9 +173,24 @@ export function gaussianBlur(field: ScalarField, sigmaPx: number): ScalarField {
 }
 
 /**
- * ネガ濃度から印画紙面の露光量 H(x,y) を投影計算する。
+ * 基準光源の照度スケール [lux]。
+ * 紙面照度は E = ENLARGER_REFERENCE_ILLUMINANCE_LUX · lamp ·
+ * τ / ((m+1)² · N²) で与える（(m+1)² は像倍率による照度低下、
+ * N² は絞りによる減衰）。
  *
- * 照度は E = L · τ / ((m+1)² · N²)（倍率と絞りによる減衰、相対単位）。
+ * 値の根拠（候補値・Experimental）: 標準条件（倍率 4、F8、τ = 1）で
+ * 紙面照度が約 2.2 lux になるよう置いた。MULTIGRADE RC DELUXE の
+ * 感度点は H ≈ 4.2 lux·s（ISO Speed P240）であり、中濃度（D ≈ 0.7、
+ * τ ≈ 0.2）のネガでは露光時間 10 秒前後で感度点付近に達する——
+ * 家庭用引き伸ばし機の実務の桁（紙面照度は数 lux、露光は数秒〜
+ * 数十秒）と一致する。実機の照度実測ではない。
+ */
+export const ENLARGER_REFERENCE_ILLUMINANCE_LUX = 3500;
+
+/**
+ * ネガ濃度から印画紙面の露光量 H(x,y) [lux·s] を投影計算する。
+ *
+ * 照度は E = L · τ / ((m+1)² · N²)（倍率と絞りによる減衰、単位は lux）。
  * 周辺減光は画角に対する cos⁴ 近似で与える。ピントのずれは
  * 透過率フィールドのガウスぼかしとして反映する（ぼけるのは投影光で
  * あって、完成画像への後処理ではない）。
@@ -197,7 +218,8 @@ export function projectNegative(
   const lamp = settings.lampIntensity ?? 1;
   const m = settings.magnification;
   const baseIlluminance =
-    (lamp * 4) / ((m + 1) * (m + 1) * settings.apertureFNumber * settings.apertureFNumber);
+    (lamp * ENLARGER_REFERENCE_ILLUMINANCE_LUX) /
+    ((m + 1) * (m + 1) * settings.apertureFNumber * settings.apertureFNumber);
   // 周辺減光: 画像中心からの距離に対する cos⁴ 近似
   const negWidthMm = width * negativeDensity.pixelSizeMm;
   const negHeightMm = height * negativeDensity.pixelSizeMm;
@@ -210,7 +232,9 @@ export function projectNegative(
       const u = width > 1 ? x / (width - 1) : 0.5;
       const i = y * width + x;
       const rMm = Math.hypot((u - 0.5) * negWidthMm * m, (v - 0.5) * negHeightMm * m);
-      const theta = Math.atan2(Math.min(rMm, halfDiagMm), focal * (m + 1) / m);
+      // 周辺減光の角度は像面側の光線角度: tanθ = r / 像距離、像距離 = f(m+1)。
+      // 以前は物体距離 f(m+1)/m で割っており、周辺減光が過大だった。
+      const theta = Math.atan2(Math.min(rMm, halfDiagMm), focal * (m + 1));
       const cos = Math.cos(theta);
       const falloff = cos * cos * cos * cos;
       // 局所露光時間（覆い焼き・焼き込み）
@@ -267,9 +291,30 @@ export function paperDevelopableFraction(
   return acc / LOGNORMAL_QUANTILES.length;
 }
 
-/** 印画紙潜像の形成に使う換算係数と閾値（モデルの候補値） */
-export const PAPER_PHOTONS_PER_UNIT = 2.0;
-export const PAPER_THRESHOLD_PHOTONS = 3;
+/**
+ * 印画紙潜像の形成に使う換算係数と閾値。
+ *
+ * 露光量 H は lux·s で、λ（粒子あたり平均吸収光子数）= H ·
+ * PAPER_PHOTONS_PER_UNIT とする。閾値 n = PAPER_THRESHOLD_PHOTONS は
+ * 物理定数ではなく有効パラメータである: ポアソン閾値だけでも応答曲線は
+ * なだらかになり（n = 3 では σ = 0 でも応答幅が約 0.96 logE)、Ilford
+ * 公表の最も硬調な ISO Range（5 号で R 50 = 0.50 logE）を再現できない
+ * ため、公表レンジ全号数が再現できる値として n = 12 を選んだ。
+ *
+ * PAPER_PHOTONS_PER_UNIT と号数ごとの σ・速度シフトは、Ilford 公表の
+ * ISO Range R と ISO Speed P（材料データ参照）にモデルの応答が一致する
+ * よう数値フィットで決めた導出値である。フィットのアンカーは次の通り:
+ * - 感度点: 標準現像（60 秒）後の反射濃度がベース+カブリ+0.6 になる
+ *   露光量が H = 1000 / P [lux·s]。モデルの現像変換率 κ ≈ 0.947
+ *   （60 秒時点、エンジン実測）と被覆力 2.0 から、潜像の現像可能割合
+ *   では f = 0.6 / (2.0 · 0.947) ≈ 0.317 が対応点になる。
+ * - レンジ: ISO Range の定義点（濃度 ベース+カブリ+0.04 と
+ *   Dmax の 90%）に対応する現像可能割合は f ≈ 0.021 と f ≈ 0.897 で、
+ *   この 2 点間の log 露光範囲が R / 100 に一致するよう σ を決めた。
+ * フィットの再現性は単体テスト（printing.test.ts）で検証している。
+ */
+export const PAPER_PHOTONS_PER_UNIT = 1.975;
+export const PAPER_THRESHOLD_PHOTONS = 12;
 
 /**
  * 印画紙の潜像を形成する。号数は感度分布の σ と速度シフトで表す
@@ -309,9 +354,14 @@ export function formPaperLatent(
   };
 }
 
-/** 印画紙現像のパラメータ（速い kinetics。候補値・未校正） */
+/**
+ * 印画紙現像のパラメータ（速い kinetics。候補値・未校正）。
+ * k0 は、Ilford 公表の標準現像時間（Multigrade 現像液 1+9、20℃、
+ * 60 秒）で現像がほぼ完了する（変換率 κ ≈ 0.95、エンジン実測）よう
+ * 桁を合わせた候補値。公表感度へのアンカー計算はこの κ を前提とする。
+ */
 export const PAPER_DEVELOPMENT_PARAMETERS: DevelopmentParameters = {
-  k0: 0.02,
+  k0: 0.05,
   activationEnergyJPerMol: 40000,
   referenceTemperatureK: 293.15,
   inhibitorStrength: 0.5,
@@ -331,11 +381,18 @@ export const PAPER_DENSITY_CALIBRATION: SilverDensityCalibration = {
   coveringPower: 2.0,
 };
 
-/** 印画紙用の浴パラメータ（RC 紙は定着・水洗が速い。候補値） */
+/**
+ * 印画紙用の浴パラメータ（RC 紙は定着・水洗が速い。候補値）。
+ * 定着速度は Ilford 公表の標準定着時間（Rapid Fixer 1+4 で約 30 秒、
+ * RC 紙）からのアンカー: クリアリング（90% 溶解）を約 10 秒と置き、
+ * k = ln(10) / 10 ≈ 0.23 とした。30 秒では溶解率 99.9% に達する。
+ * 以前の 0.08 では 30 秒で 90.9% にしかならず、メーカー公表の標準
+ * 手順そのものが「定着不十分」の警告対象になる矛盾があった。
+ */
 export const PAPER_BATH_PARAMETERS = {
   stopTimeConstantSec: 3,
   stopResidualRate: 0.02,
-  fixRatePerSec: 0.08,
+  fixRatePerSec: 0.23,
   washTimeConstantSec: 60,
   residualHalideDensity: 0.35,
 };

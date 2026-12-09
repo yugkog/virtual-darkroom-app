@@ -18,7 +18,7 @@
  */
 import type { ScalarField } from '../types';
 import type { DevelopmentParameters, DevelopmentState } from './index';
-import { stepDevelopment } from './index';
+import { stepDevelopment, stepDevelopmentAsync } from './index';
 import type { SilverDensityCalibration } from '../densitometry';
 import { densityFromSilver } from '../densitometry';
 
@@ -39,8 +39,15 @@ export interface BathParameters {
 export const DEFAULT_BATH_PARAMETERS: BathParameters = {
   stopTimeConstantSec: 3,
   stopResidualRate: 0.02,
-  // 1/0.012 ≈ 83s で 63% 溶解。約5分で 97% 以上が除去される桁。
-  fixRatePerSec: 0.012,
+  // 定着速度のアンカー: 通常の酸性定着液（Kodak Fixer 級、推奨 5〜10 分）
+  // でのフィルムのクリアリング時間（乳白色が消える = 約 90% 溶解）を
+  // 約 2 分と置き、k = ln(10) / 120 ≈ 0.019 とした。このとき標準手順の
+  // 5 分は「クリアリング時間の 2 倍以上」という実務ルールを満たし、
+  // 溶解率は 99.7% に達する。
+  // 以前の 0.012 ではクリアリングが約 3.2 分相当になり、標準の 5 分でも
+  // 97.3% にしかならず、アプリ自身の標準手順が「定着不十分」の警告対象に
+  // なる矛盾があった。警告閾値（溶解率 98%）は変えていない。
+  fixRatePerSec: 0.019,
   washTimeConstantSec: 120,
   residualHalideDensity: 0.35,
 };
@@ -133,6 +140,50 @@ export function stepStopBath(
       bulkConcentration: 0,
     };
     current = stepDevelopment(inStop, slowed, step);
+  }
+  return cloneStateWith(state, current, {
+    phase: 'stop',
+    stopTimeSec: state.stopTimeSec + dtSec,
+  });
+}
+
+/**
+ * stepStopBath の非同期版（stepDevelopmentAsync を使う）。
+ * 計算内容と結果は同期版と同一で、長時間計算でも UI が固まらない。
+ */
+export async function stepStopBathAsync(
+  state: FilmProcessState,
+  devParams: DevelopmentParameters,
+  bath: BathParameters,
+  dtSec: number,
+  options: { signal?: AbortSignal } = {},
+): Promise<FilmProcessState> {
+  if (dtSec <= 0) return state;
+  const subDt = 0.5;
+  let current = state.dev;
+  let remaining = dtSec;
+  while (remaining > 0) {
+    const step = Math.min(subDt, remaining);
+    remaining -= step;
+    const decay = Math.exp(-step / bath.stopTimeConstantSec);
+    const cData = new Float32Array(current.developerConcentration.data);
+    for (let i = 0; i < cData.length; i++) cData[i] *= decay;
+    const slowed: DevelopmentParameters = {
+      ...devParams,
+      k0: devParams.k0 * bath.stopResidualRate,
+      exchangeRatePerSec: 0.2,
+    };
+    const inStop: DevelopmentState = {
+      ...current,
+      developerConcentration: {
+        ...current.developerConcentration,
+        data: cData,
+      },
+      bulkConcentration: 0,
+    };
+    current = await stepDevelopmentAsync(inStop, slowed, step, {
+      signal: options.signal,
+    });
   }
   return cloneStateWith(state, current, {
     phase: 'stop',

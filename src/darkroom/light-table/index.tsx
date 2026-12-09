@@ -1,12 +1,28 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { transmittanceFromDensity } from '../../engine/densitometry';
 import type { ScalarField } from '../../engine/types';
 import { useSession } from '../../app/session';
 import type { ArchivedNegative } from '../../app/session';
 import { FieldCanvas, clamp01 } from '../FieldCanvas';
 import type { FieldMapper } from '../FieldCanvas';
-import { runProcedureReplayAsync } from '../../project/replay';
+import {
+  benchmarkDevelopmentOpsPerSecond,
+  estimateReplaySeconds,
+  estimateReplayWork,
+  runProcedureReplayAsync,
+} from '../../project/replay';
 import { densityToPngBlob, downloadBlob } from '../../project/exporter';
+
+/** フル解像度書き出しのバンド分割（replay の見積もりと揃える） */
+const EXPORT_BAND_ROWS = 128;
+const EXPORT_HALO_ROWS = 96;
+
+function formatDuration(sec: number): string {
+  if (!Number.isFinite(sec)) return '計測できませんでした';
+  if (sec < 90) return `約 ${Math.max(1, Math.round(sec))} 秒`;
+  if (sec < 5400) return `約 ${Math.round(sec / 60)} 分`;
+  return `約 ${(sec / 3600).toFixed(1)} 時間`;
+}
 
 /** ネガの透過光表示: 透過率 τ = 10^(−D) をそのまま明るさにする（ポジ変換しない） */
 const negativeMapper: FieldMapper = (d) => {
@@ -47,7 +63,10 @@ export function LightTable() {
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [exportEstimateSec, setExportEstimateSec] = useState<number | null>(null);
+  const [exportElapsedSec, setExportElapsedSec] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
+  const exportStartedRef = useRef(0);
 
   const stats = useMemo(
     () => (negativeDensity ? fieldStats(negativeDensity) : null),
@@ -59,6 +78,40 @@ export function LightTable() {
     if (pid === undefined) return null;
     return session.procedures.find((p) => p.id === pid) ?? null;
   }, [session.negativeInfo, session.procedures]);
+
+  // フル解像度書き出しの所要時間を見積もる（端末で簡易計測してから換算する）
+  const fullLuminance = session.sourceFullLuminance;
+  useEffect(() => {
+    if (!currentProcedure || !fullLuminance) {
+      setExportEstimateSec(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const rate = await benchmarkDevelopmentOpsPerSecond(
+        currentProcedure,
+        fullLuminance.pixelSizeMm,
+      );
+      if (cancelled) return;
+      const work = estimateReplayWork(fullLuminance, currentProcedure, {
+        bandRows: EXPORT_BAND_ROWS,
+        haloRows: EXPORT_HALO_ROWS,
+      });
+      setExportEstimateSec(estimateReplaySeconds(work, rate));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentProcedure, fullLuminance]);
+
+  // 書き出し中は経過時間を 1 秒ごとに更新する
+  useEffect(() => {
+    if (!exporting) return;
+    const id = window.setInterval(() => {
+      setExportElapsedSec((performance.now() - exportStartedRef.current) / 1000);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [exporting]);
 
   const compareNegatives: ArchivedNegative[] = useMemo(
     () => session.branchNegatives.filter((n) => compareIds.includes(n.id)),
@@ -94,16 +147,18 @@ export function LightTable() {
     setExporting(true);
     setExportProgress(0);
     setExportMessage(null);
+    setExportElapsedSec(0);
     const controller = new AbortController();
     abortRef.current = controller;
     const startedAt = performance.now();
+    exportStartedRef.current = startedAt;
     try {
       const result = await runProcedureReplayAsync(
         session.sourceFullLuminance,
         currentProcedure,
         {
-          bandRows: 128,
-          haloRows: 96,
+          bandRows: EXPORT_BAND_ROWS,
+          haloRows: EXPORT_HALO_ROWS,
           signal: controller.signal,
           onProgress: (f) => setExportProgress(f),
         },
@@ -201,10 +256,27 @@ export function LightTable() {
             <span className="control-note">
               再計算中… <span className="numeric">{Math.round(exportProgress * 100)} %</span>
               （{session.sourceFullLuminance?.width} × {session.sourceFullLuminance?.height} px。
-              端末性能によっては長時間かかります）
+              経過 <span className="numeric">{formatTime(exportElapsedSec)}</span>
+              {exportEstimateSec !== null && (
+                <>
+                  {' / '}推定 {formatDuration(exportEstimateSec)}
+                </>
+              )}
+              。計算中もページは操作でき、中止ボタンで止められます）
             </span>
           )}
         </div>
+        {currentProcedure && session.sourceFullLuminance && !exporting && (
+          <p className="control-note">
+            フル解像度再計算の推定所要時間:{' '}
+            <span className="numeric">
+              {exportEstimateSec === null ? '計測中…' : formatDuration(exportEstimateSec)}
+            </span>
+            （この端末での簡易計測に基づく目安です。現像計算そのものの高速化は
+            Phase 5 の課題のため、解像度と現像時間によっては非常に長くなります。
+            実行中は進捗が表示され、いつでも中止できます）
+          </p>
+        )}
         {!currentProcedure && (
           <p className="control-note">
             このネガには手順記録がないため、フル解像度での再計算はできません
@@ -213,7 +285,9 @@ export function LightTable() {
         )}
         {currentProcedure && !session.sourceFullLuminance && (
           <p className="control-note">
-            フル解像度データが保持されていないため、再計算できません。
+            フル解像度データが保持されていないため、再計算できません
+            （フル解像度データは保存対象外のため、復元したセッションでは
+            元ファイルの再読み込みが必要です）。
           </p>
         )}
         {exportMessage && <p className="control-note">{exportMessage}</p>}

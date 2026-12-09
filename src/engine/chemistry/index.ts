@@ -433,13 +433,12 @@ function substep(
   return next;
 }
 
-/** 現像を dt だけ進める（安定性のため内部でサブステップに分割する） */
-export function stepDevelopment(
+/** stepDevelopment のサブステップ分割（同期版・非同期版で共有する計算） */
+function substepPlan(
   state: DevelopmentState,
   params: DevelopmentParameters,
   dtSec: number,
-): DevelopmentState {
-  if (dtSec <= 0) return state;
+): { steps: number; subDt: number } {
   const dx = state.unreactedHalide.pixelSizeMm;
   const dMax = Math.max(
     params.developerDiffusionMm2PerSec,
@@ -449,10 +448,66 @@ export function stepDevelopment(
   const diffusionLimit = dMax > 0 ? (0.2 * dx * dx) / dMax : Infinity;
   const maxSubDt = Math.min(0.5, diffusionLimit);
   const steps = Math.max(1, Math.ceil(dtSec / maxSubDt));
-  const subDt = dtSec / steps;
+  return { steps, subDt: dtSec / steps };
+}
+
+/** 現像を dt だけ進める（安定性のため内部でサブステップに分割する） */
+export function stepDevelopment(
+  state: DevelopmentState,
+  params: DevelopmentParameters,
+  dtSec: number,
+): DevelopmentState {
+  if (dtSec <= 0) return state;
+  const { steps, subDt } = substepPlan(state, params, dtSec);
   let current = state;
   for (let s = 0; s < steps; s++) {
     current = substep(current, params, subDt);
   }
+  return current;
+}
+
+export interface AsyncStepOptions {
+  /** 中止シグナル（abort されると AbortError を投げる） */
+  signal?: AbortSignal;
+  /** イベントループへ制御を返すまでの時間上限 [ms]（既定 40） */
+  sliceMs?: number;
+  /** サブステップ進捗（0..1）の通知 */
+  onProgress?: (fraction: number) => void;
+}
+
+/**
+ * stepDevelopment の非同期版。サブステップの合間にイベントループへ
+ * 制御を返すため、フル解像度のような長時間計算でも UI が固まらない。
+ * 実行するサブステップの列は同期版と同一であり、結果は一致する
+ * （決定性は変わらない）。計算そのものの高速化は行わない。
+ */
+export async function stepDevelopmentAsync(
+  state: DevelopmentState,
+  params: DevelopmentParameters,
+  dtSec: number,
+  options: AsyncStepOptions = {},
+): Promise<DevelopmentState> {
+  if (dtSec <= 0) return state;
+  if (options.signal?.aborted) {
+    throw new DOMException('aborted', 'AbortError');
+  }
+  const { steps, subDt } = substepPlan(state, params, dtSec);
+  const sliceMs = options.sliceMs ?? 40;
+  let current = state;
+  let sliceStart = performance.now();
+  for (let s = 0; s < steps; s++) {
+    current = substep(current, params, subDt);
+    if (options.onProgress && s % 32 === 0) {
+      options.onProgress((s + 1) / steps);
+    }
+    if (performance.now() - sliceStart >= sliceMs) {
+      if (options.signal?.aborted) {
+        throw new DOMException('aborted', 'AbortError');
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      sliceStart = performance.now();
+    }
+  }
+  options.onProgress?.(1);
   return current;
 }

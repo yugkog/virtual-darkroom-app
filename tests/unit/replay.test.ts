@@ -4,6 +4,8 @@ import {
   beginProcessing,
   createDevelopmentState,
   finalizeNegative,
+  stepDevelopment,
+  stepDevelopmentAsync,
   stepFixing,
   stepStopBath,
   stepWashing,
@@ -12,7 +14,14 @@ import {
 import { formLatentImage, DEFAULT_GRAIN_POPULATION } from '../../src/engine/latent-image';
 import type { ScalarField } from '../../src/engine/types';
 import type { DevelopmentProcedure } from '../../src/project/procedure';
-import { advanceDevelopment, runProcedureReplay } from '../../src/project/replay';
+import {
+  advanceDevelopment,
+  benchmarkDevelopmentOpsPerSecond,
+  estimateReplaySeconds,
+  estimateReplayWork,
+  runProcedureReplay,
+  runProcedureReplayAsync,
+} from '../../src/project/replay';
 
 function gradientField(width: number, height: number): ScalarField {
   const data = new Float32Array(width * height);
@@ -158,5 +167,83 @@ describe('手順記録のリプレイ', () => {
       );
     }
     expect(maxDiff).toBeLessThan(1e-6);
+  });
+});
+
+describe('非同期リプレイ（書き出しのフリーズ対策）', () => {
+  it('stepDevelopmentAsync は同期版と同一の結果を返す', async () => {
+    const latent = formLatentImage(
+      gradientField(16, 12),
+      DEFAULT_GRAIN_POPULATION,
+      7,
+      { withClasses: true },
+    );
+    const mk = () => createDevelopmentState(latent, 293.15);
+    const params = {
+      ...DEFAULT_DEVELOPMENT_PARAMETERS,
+      classKinetics: { thresholdPhotons: 4, rateExponent: 0.5, fogRateMultiplier: 0.2 },
+    };
+    const sync = stepDevelopment(mk(), params, 30);
+    const asyncResult = await stepDevelopmentAsync(mk(), params, 30, { sliceMs: 0 });
+    expect(asyncResult.metallicSilver.data).toEqual(sync.metallicSilver.data);
+    expect(asyncResult.unreactedHalide.data).toEqual(sync.unreactedHalide.data);
+    expect(asyncResult.timeSec).toBe(sync.timeSec);
+  });
+
+  it('非同期リプレイは同期リプレイと一致する（バンドなし・バンドあり）', async () => {
+    const luminance = gradientField(24, 16);
+    const syncPlain = runProcedureReplay(luminance, PROCEDURE);
+    const asyncPlain = await runProcedureReplayAsync(luminance, PROCEDURE, {
+      bandRows: 0,
+    });
+    expect(asyncPlain.density.data).toEqual(syncPlain.density.data);
+
+    const syncBanded = runProcedureReplay(luminance, PROCEDURE, {
+      bandRows: 8,
+      haloRows: 64,
+    });
+    const asyncBanded = await runProcedureReplayAsync(luminance, PROCEDURE, {
+      bandRows: 8,
+      haloRows: 64,
+    });
+    expect(asyncBanded.density.data).toEqual(syncBanded.density.data);
+  });
+
+  it('進捗は単調に増えて 1 に達し、中止シグナルで AbortError になる', async () => {
+    const luminance = gradientField(24, 16);
+    const fractions: number[] = [];
+    await runProcedureReplayAsync(luminance, PROCEDURE, {
+      bandRows: 8,
+      haloRows: 32,
+      onProgress: (f) => fractions.push(f),
+    });
+    expect(fractions.length).toBeGreaterThan(0);
+    for (let i = 1; i < fractions.length; i++) {
+      expect(fractions[i]).toBeGreaterThanOrEqual(fractions[i - 1] - 1e-9);
+    }
+    expect(fractions[fractions.length - 1]).toBeCloseTo(1, 6);
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      runProcedureReplayAsync(luminance, PROCEDURE, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('作業量の見積もり: ピクセルピッチが細かいほどサブステップが増える', () => {
+    const coarse = gradientField(24, 16);
+    const fine: ScalarField = { ...coarse, pixelSizeMm: 36 / 4000 };
+    const wCoarse = estimateReplayWork(coarse, PROCEDURE);
+    const wFine = estimateReplayWork(fine, PROCEDURE);
+    expect(wFine.substeps).toBeGreaterThan(wCoarse.substeps * 50);
+    expect(wFine.operations).toBe(wFine.substeps * wFine.pixels);
+    expect(estimateReplaySeconds(wFine, 1e6)).toBeCloseTo(wFine.operations / 1e6, 6);
+    expect(estimateReplaySeconds(wFine, 0)).toBe(Infinity);
+  });
+
+  it('ベンチマークが正の処理速度を返す', async () => {
+    const rate = await benchmarkDevelopmentOpsPerSecond(PROCEDURE, 36 / 24);
+    expect(rate).toBeGreaterThan(0);
+    expect(Number.isFinite(rate)).toBe(true);
   });
 });
